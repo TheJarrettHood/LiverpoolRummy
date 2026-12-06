@@ -59,7 +59,7 @@ const TUTORIAL_STEPS = [
   {
     target: '#btnBuyRace',
     title: '3. Reflex Buying & DENIED! Veto',
-    body: 'When a player draws from Stock, hit the centered <strong>BUY</strong> button fast to claim the passed card (+1 penalty from Stock). You get unlimited buys, but can never buy your own discard. If an AI claims it first, <strong>BUY</strong> flashes <strong>DENIED!</strong> On your draw, <strong>🙋 WANTS TO BUY</strong> marks AIs eyeing the discard.'
+    body: 'When a player draws from Stock, hit the <strong>BUY</strong> button fast to claim the passed card (+1 penalty from Stock). You get unlimited buys, but can never buy your own discard. If an AI claims it first, <strong>BUY</strong> flashes <strong>DENIED!</strong> On your draw, <strong>🙋 WANTS TO BUY</strong> marks AIs eyeing the discard.'
   },
   {
     target: '#handTray',
@@ -69,7 +69,7 @@ const TUTORIAL_STEPS = [
   {
     target: '#contractTray',
     title: '5. Contract Builder & Lay Down',
-    body: 'Tap or drag cards into the <strong>Contract Builder</strong> above your hand across turns—cards stay there until you clear them or go down. Once every slot is valid during your Play phase, press <strong>Lay Down</strong> to confirm.'
+    body: 'Tap or drag cards into the <strong>Contract Builder</strong> across turns—cards stay there until you pull them back or lay down. Once every slot is valid during your Play phase, press <strong>Lay Down</strong> to lock your contract in place (you and AIs can still lay off cards or swap Jokers on it).'
   },
   {
     target: '#discardSlot',
@@ -77,9 +77,9 @@ const TUTORIAL_STEPS = [
     body: 'Jokers in a table run stay <strong>locked</strong> to their exact card—only swapping with that exact natural card frees them. Discarding a Joker is taboo (unless stuck with only Jokers). You must <strong>drag</strong> a card onto Discard to end your turn.'
   },
   {
-    target: '.header-actions',
-    title: '7. Settings & Scoring (Lowest Wins)',
-    body: 'Use <strong>⚙️ Settings</strong> to tune AI Buy Reaction Speed and Animation Pace. Lowest total wins: <strong>2–7 = 5 pts</strong>, <strong>8–K = 10 pts</strong>, <strong>Ace = 20 pts</strong>, <strong>Joker = 50 pts</strong>.'
+    target: '#btnHeaderMenu',
+    title: '7. Menu, Settings & Scoring',
+    body: 'Tap the <strong>⚙️ Menu</strong> gear icon in the top-right for <strong>Tutorial</strong>, <strong>Settings</strong> (AI Buy Speed &amp; Animation Pace), <strong>Scores</strong>, <strong>Rules</strong>, and <strong>New Game</strong>. Lowest total wins: <strong>2–7 = 5 pts</strong>, <strong>8–K = 10 pts</strong>, <strong>Ace = 20 pts</strong>, <strong>Joker = 50 pts</strong>.'
   }
 ];
 
@@ -102,6 +102,7 @@ function startNewMatch() {
   cleanupDrag();
   clearAnimLayer();
   closeAllModals();
+  closeHeaderMenu(false);
 
   state.tutorialOpen = false;
   state.tutorialStep = 0;
@@ -667,11 +668,6 @@ async function commitStagedContract() {
   }
 
   const session = state.sessionId;
-  const slotRects = state.stagingSlots.map((_, idx) =>
-    getValidRect(document.querySelector(`.staging-slot[data-slot-idx="${idx}"]`))
-  );
-  const sampleCards = validated.map(v => v.cards[0]);
-
   for (const slot of state.stagingSlots) slot.cards = [];
   for (const m of validated) {
     state.tableMelds.push({
@@ -685,19 +681,17 @@ async function commitStagedContract() {
   }
   human.isDown = true;
   clearPlayerPicks(0);
-  showToast(`Contract Laid Down! ${ROUNDS[state.roundIdx].name}!`);
-  setTicker(`You laid down ${ROUNDS[state.roundIdx].name}!`, true);
+  showToast(`Contract Locked! ${ROUNDS[state.roundIdx].name}!`);
+  setTicker(`You locked in ${ROUNDS[state.roundIdx].name}!`, true);
   renderAll();
 
-  const meldsRect = getValidRect('meldsContainer');
-  if (meldsRect) {
-    await Promise.all(
-      slotRects.map((sr, i) =>
-        sr ? animateCardFlight(sr, meldsRect, sampleCards[i], false, 380) : Promise.resolve()
-      )
-    );
+  const lockedEls = document.querySelectorAll('#stagingSlotsContainer .staging-slot.locked-meld');
+  lockedEls.forEach(el => el.classList.add('lock-flash'));
+  scheduleTimer(() => {
     if (!isSessionActive(session)) return;
-  }
+    document.querySelectorAll('#stagingSlotsContainer .staging-slot.locked-meld.lock-flash')
+      .forEach(el => el.classList.remove('lock-flash'));
+  }, 700, session);
 
   if (human.hand.length === 0) {
     endRound(0);
@@ -986,6 +980,7 @@ function advanceTurn(session = state.sessionId) {
 /* -------------------- TUTORIAL CONTROLLER -------------------- */
 
 function openTutorial() {
+  closeHeaderMenu(false);
   pauseForTutorial();
   state.tutorialStep = 0;
   renderTutorialOverlay(TUTORIAL_STEPS);
@@ -1065,11 +1060,223 @@ function nextRound() {
   }
 }
 
+/* -------------------- HEADER SUBMENU POPOVER CONTROLLER -------------------- */
+
+let headerMenuTrigger = null;
+let headerMenuPopover = null;
+let headerMenuSupportsPopover = false;
+
+function closeHeaderMenu(restoreFocus = false) {
+  if (!headerMenuPopover || !headerMenuTrigger) return;
+  if (headerMenuSupportsPopover) {
+    if (headerMenuPopover.matches(':popover-open')) {
+      if (restoreFocus) headerMenuTrigger.focus({ preventScroll: true });
+      headerMenuPopover.hidePopover();
+    }
+  } else if (headerMenuPopover.classList.contains('is-open')) {
+    headerMenuPopover.classList.remove('is-open');
+    headerMenuTrigger.setAttribute('aria-expanded', 'false');
+    headerMenuPopover.style.left = '';
+    headerMenuPopover.style.top = '';
+    if (restoreFocus) headerMenuTrigger.focus({ preventScroll: true });
+  }
+}
+
+function initHeaderMenu() {
+  const trigger = document.getElementById('btnHeaderMenu');
+  const popover = document.getElementById('headerMenu');
+  const list = popover?.querySelector('.header-menu-list');
+  if (!trigger || !popover || !list) return;
+
+  const supportsPopover = Object.hasOwn(HTMLElement.prototype, 'popover');
+  const supportsCommands = 'commandForElement' in HTMLButtonElement.prototype;
+  const supportsAnchorPos = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-end');
+  const supportsFocusgroup = 'focusGroup' in HTMLElement.prototype;
+
+  headerMenuTrigger = trigger;
+  headerMenuPopover = popover;
+  headerMenuSupportsPopover = supportsPopover;
+
+  const getItems = () => [...list.querySelectorAll('.header-menu-item')]
+    .filter(item => !item.disabled && item.getAttribute('aria-disabled') !== 'true');
+  const isMenuOpen = () => (supportsPopover ? popover.matches(':popover-open') : popover.classList.contains('is-open'));
+
+  let enterOnOpen = false;
+  let openedByPointer = false;
+
+  const positionHeaderMenuFallback = () => {
+    if (supportsAnchorPos || !isMenuOpen()) return;
+    const rect = trigger.getBoundingClientRect();
+    const menuW = Math.max(popover.offsetWidth || 176, 176);
+    const menuH = popover.offsetHeight || 220;
+    const pad = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = rect.right - menuW;
+    left = Math.max(pad, Math.min(left, vw - menuW - pad));
+
+    let top = rect.bottom + 6;
+    if (top + menuH > vh - pad && rect.top - 6 - menuH >= pad) {
+      top = rect.top - menuH - 6;
+    }
+    top = Math.max(pad, Math.min(top, vh - menuH - pad));
+
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  };
+
+  trigger.addEventListener('pointerdown', () => {
+    openedByPointer = true;
+    enterOnOpen = false;
+  });
+
+  if (supportsPopover && !supportsCommands) {
+    trigger.removeAttribute('commandfor');
+    trigger.removeAttribute('command');
+    trigger.setAttribute('popovertarget', 'headerMenu');
+    trigger.setAttribute('popovertargetaction', 'toggle');
+  } else if (!supportsPopover) {
+    trigger.removeAttribute('commandfor');
+    trigger.removeAttribute('command');
+    trigger.addEventListener('click', () => {
+      const opening = !popover.classList.contains('is-open');
+      popover.classList.toggle('is-open', opening);
+      trigger.setAttribute('aria-expanded', String(opening));
+      if (opening) {
+        if (!supportsAnchorPos) positionHeaderMenuFallback();
+        if (enterOnOpen) {
+          enterOnOpen = false;
+          openedByPointer = false;
+          getItems()[0]?.focus({ preventScroll: true });
+        } else if (openedByPointer) {
+          openedByPointer = false;
+          trigger.focus({ preventScroll: true });
+        }
+      } else {
+        popover.style.left = '';
+        popover.style.top = '';
+      }
+    });
+    document.addEventListener('pointerdown', e => {
+      if (!popover.classList.contains('is-open')) return;
+      if (!popover.contains(e.target) && !trigger.contains(e.target)) {
+        closeHeaderMenu(false);
+      }
+    });
+  }
+
+  if (supportsPopover) {
+    popover.addEventListener('toggle', e => {
+      const open = e.newState === 'open';
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) {
+        if (!supportsAnchorPos) {
+          requestAnimationFrame(() => {
+            if (isMenuOpen()) positionHeaderMenuFallback();
+          });
+        }
+        if (enterOnOpen) {
+          enterOnOpen = false;
+          openedByPointer = false;
+          getItems()[0]?.focus({ preventScroll: true });
+        } else if (openedByPointer) {
+          openedByPointer = false;
+          trigger.focus({ preventScroll: true });
+        }
+      } else {
+        enterOnOpen = false;
+        openedByPointer = false;
+        popover.style.left = '';
+        popover.style.top = '';
+      }
+    });
+  }
+
+  trigger.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      openedByPointer = false;
+      enterOnOpen = !isMenuOpen();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      openedByPointer = false;
+      if (isMenuOpen()) {
+        getItems()[0]?.focus({ preventScroll: true });
+      } else {
+        enterOnOpen = true;
+        trigger.click();
+      }
+    } else if (e.key === 'Escape' && isMenuOpen()) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeHeaderMenu(true);
+    }
+  });
+
+  list.addEventListener('pointermove', e => {
+    const item = e.target.closest('.header-menu-item');
+    if (!item || item.disabled) return;
+    if (document.elementFromPoint(e.clientX, e.clientY)?.closest('.header-menu-item') !== item) return;
+    if (document.activeElement !== item) item.focus({ preventScroll: true });
+  });
+
+  if (!supportsFocusgroup) {
+    list.setAttribute('role', 'menu');
+    getItems().forEach(item => item.setAttribute('role', 'menuitem'));
+  }
+
+  list.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeHeaderMenu(true);
+      return;
+    }
+    if (e.key === 'Tab') {
+      closeHeaderMenu(false);
+      return;
+    }
+    const isNavKey = supportsFocusgroup
+      ? (e.key === 'Home' || e.key === 'End')
+      : ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key);
+    if (!isNavKey) return;
+
+    const items = getItems();
+    if (items.length === 0) return;
+    const cur = items.indexOf(document.activeElement);
+    let next = 0;
+    if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = items.length - 1;
+    else if (cur < 0) next = e.key === 'ArrowUp' ? items.length - 1 : 0;
+    else next = (cur + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+
+    e.preventDefault();
+    if (!supportsFocusgroup) e.stopImmediatePropagation();
+    items[next].focus({ preventScroll: true });
+  });
+
+  document.addEventListener('focusin', e => {
+    if (!isMenuOpen()) return;
+    if (!popover.contains(e.target) && !trigger.contains(e.target)) {
+      closeHeaderMenu(false);
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (isMenuOpen() && !supportsAnchorPos) positionHeaderMenuFallback();
+  });
+}
+
 /* -------------------- EVENT WIRING & BOOT -------------------- */
 
 function bindUIEvents() {
+  initHeaderMenu();
+
   document.querySelectorAll('[data-open-modal]').forEach(btn => {
     btn.addEventListener('click', () => {
+      closeHeaderMenu(false);
       if (btn.dataset.openModal === 'settingsModal') syncSettingsUI();
       openModal(btn.dataset.openModal);
     });

@@ -473,6 +473,7 @@ export function initDragEngine(actions) {
   handContainer.addEventListener('pointerleave', clearHoverNewTimer);
 
   stagingContainer?.addEventListener('pointerdown', e => {
+    if (state.players[0]?.isDown) return;
     const wrap = e.target.closest('.staging-card-wrap');
     if (!wrap) return;
     const slotIdx = Number(wrap.dataset.slotIdx);

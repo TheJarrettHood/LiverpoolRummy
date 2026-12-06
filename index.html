@@ -17,45 +17,58 @@
     <div class="upper-stage">
       <!-- 1. Compact Header -->
       <header class="header">
-        <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-          <div class="round-pill" id="roundPill">R1/7 • 2 Sets</div>
-        </div>
+        <div class="ticker header-ticker" id="ticker">Dealing Round 1...</div>
         <div class="header-actions">
-          <button class="icon-btn tutorial-btn" type="button" id="btnTutorial">🎓 Tutorial</button>
-          <button class="icon-btn" type="button" data-open-modal="settingsModal" aria-label="Settings" title="Settings">⚙️</button>
-          <button class="icon-btn" type="button" data-open-modal="scoreModal">Scores</button>
-          <button class="icon-btn" type="button" data-open-modal="rulesModal">Rules</button>
-          <button class="icon-btn" type="button" data-open-modal="newGameModal">New</button>
+          <button
+            class="icon-btn header-menu-btn"
+            type="button"
+            id="btnHeaderMenu"
+            commandfor="headerMenu"
+            command="toggle-popover"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="headerMenu"
+            aria-label="Game menu and settings"
+            title="Menu"
+          >
+            <svg class="gear-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+          <div id="headerMenu" class="header-menu-popover" popover="auto">
+            <div class="header-menu-list" focusgroup="menu nomemory" aria-labelledby="btnHeaderMenu">
+              <button class="header-menu-item tutorial-item" type="button" id="btnTutorial">
+                <span class="menu-item-icon" aria-hidden="true">🎓</span>
+                <span>Tutorial</span>
+              </button>
+              <button class="header-menu-item" type="button" data-open-modal="settingsModal">
+                <span class="menu-item-icon" aria-hidden="true">⚙️</span>
+                <span>Settings</span>
+              </button>
+              <button class="header-menu-item" type="button" data-open-modal="scoreModal">
+                <span class="menu-item-icon" aria-hidden="true">🏆</span>
+                <span>Scores</span>
+              </button>
+              <button class="header-menu-item" type="button" data-open-modal="rulesModal">
+                <span class="menu-item-icon" aria-hidden="true">📖</span>
+                <span>Rules</span>
+              </button>
+              <hr class="header-menu-sep" />
+              <button class="header-menu-item danger-item" type="button" data-open-modal="newGameModal">
+                <span class="menu-item-icon" aria-hidden="true">🔄</span>
+                <span>New Game</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
       <!-- 2. Opponents Bar -->
       <section class="opponents-bar" id="opponentsBar"></section>
 
-      <!-- 3. Live Action Ticker -->
-      <div class="ticker" id="ticker">Dealing Round 1...</div>
-
-      <!-- 4. Center Table Zone -->
+      <!-- 3. Center Table Zone -->
       <main class="table-zone">
-        <div class="piles-row">
-          <div class="pile-wrapper">
-            <div class="pile-label">Stock (<span id="stockCount">0</span>)</div>
-            <div class="card-slot" id="stockSlot" style="touch-action:none;" title="Drag or tap to draw from Stock">
-              <div class="stock-back">
-                <div>★</div>
-                <span>STOCK</span>
-              </div>
-            </div>
-          </div>
-          <div class="pile-wrapper">
-            <div class="pile-label">Discard (<span id="discardCount">0</span>)</div>
-            <div class="card-slot" id="discardSlot" style="touch-action:none;" title="Tap or drag to draw top Discard • Drag card here to discard">
-              <div class="empty-discard">Empty</div>
-            </div>
-            <button class="pile-history-btn" type="button" id="btnDiscardHistory">History</button>
-          </div>
-        </div>
-
         <div class="melds-scroll" id="meldsContainer">
           <div class="melds-empty">
             <div>No contracts laid down yet.</div>
@@ -73,36 +86,50 @@
       </div>
     </div><!-- /.upper-stage -->
 
-    <!-- 5. Persistent Contract Builder Tray (Above Hand & Controls) -->
-    <section class="contract-tray" id="contractTray" aria-label="Contract Builder">
-      <div class="contract-tray-head">
-        <div class="contract-tray-title">
-          <span>CONTRACT BUILDER</span>
-          <span class="contract-req-pill" id="contractReqPill">2 Sets</span>
+    <!-- 4. Action Dock: Persistent Contract Builder + Stock & Discard -->
+    <section class="action-dock" id="actionDock" aria-label="Contract Builder and Card Piles">
+      <div class="contract-tray" id="contractTray" aria-label="Contract Builder">
+        <div class="contract-tray-head">
+          <div class="contract-tray-title">
+            <span class="contract-title-label" id="contractTitleLabel">CONTRACT BUILDER</span>
+            <span class="round-pill" id="roundPill">R1/7 • 2 Sets</span>
+            <span class="info-pill hand-pts-pill" id="humanPtsBadge">Hand: 0 pts</span>
+          </div>
+          <button class="lay-down-btn" type="button" id="btnLayDown" disabled>Lay Down</button>
+          <span class="info-pill green contract-locked-pill" id="contractLockedBadge" hidden>🔒 LOCKED</span>
         </div>
-        <button class="lay-down-btn" type="button" id="btnLayDown" disabled>Lay Down</button>
+        <div class="staging-bar" id="stagingSlotsContainer"></div>
       </div>
-      <div class="staging-bar" id="stagingSlotsContainer"></div>
+
+      <div class="piles-row" id="pilesRow">
+        <div class="pile-wrapper">
+          <div class="pile-label">Stock (<span id="stockCount">0</span>)</div>
+          <div class="card-slot" id="stockSlot" style="touch-action:none;" title="Drag or tap to draw from Stock">
+            <div class="stock-back">
+              <div>★</div>
+              <span>STOCK</span>
+            </div>
+          </div>
+        </div>
+        <div class="pile-wrapper">
+          <div class="pile-label">Discard (<span id="discardCount">0</span>)</div>
+          <div class="card-slot" id="discardSlot" style="touch-action:none;" title="Tap or drag to draw top Discard • Drag card here to discard">
+            <div class="empty-discard">Empty</div>
+          </div>
+          <button class="pile-history-btn" type="button" id="btnDiscardHistory">History</button>
+        </div>
+      </div>
     </section>
 
-    <!-- 6. Player Hand Tray (Drag & Drop + Sort + Reflex BUY Controls) -->
+    <!-- 5. Player Hand Tray (Drag & Drop + Sort + Reflex BUY Controls) -->
     <section class="hand-tray" id="handTray">
-      <div class="hand-info">
-        <div class="hand-badges">
-          <span class="info-pill green" id="humanDownBadge" style="display:none;">DOWN</span>
-        </div>
-        <div class="hand-badges">
-          <span class="info-pill" id="humanPtsBadge">Hand: 0 pts</span>
-          <span class="info-pill" id="humanScoreBadge">Total: 0</span>
-        </div>
-      </div>
       <div class="hand-sort-row">
         <button class="sort-pill-btn" type="button" id="btnSortSet">Sort: Sets</button>
+        <button class="sort-pill-btn" type="button" id="btnSortRun">Sort: Runs</button>
         <button class="buy-race-btn" type="button" id="btnBuyRace" disabled>
           <span class="buy-timer-fill" id="buyTimerFill"></span>
           <span class="buy-btn-label" id="buyBtnLabel">BUY</span>
         </button>
-        <button class="sort-pill-btn" type="button" id="btnSortRun">Sort: Runs</button>
       </div>
       <div class="hand-cards-scroll" id="handContainer"></div>
     </section>
@@ -159,9 +186,9 @@
           </div>
           <div><strong>Flip to Begin &amp; Deck Expansion:</strong> Review and organize your dealt hand before tapping <strong>Flip to Begin</strong>. If Stock ever runs out, a fresh 54-card deck is added directly to Stock (the Discard pile is never reshuffled).</div>
           <div><strong>Melds &amp; Locked Table Jokers:</strong> A <em>Set</em> is 3+ cards of the same rank. A <em>Run</em> is 4+ consecutive cards of the same suit (Ace high or low, no wrap). Jokers played in a table run are locked to their represented card and can only be picked up by swapping the exact natural card they represent.</div>
-          <div><strong>Reflex Buying (Unlimited, No Self-Buy):</strong> When a player draws from Stock, hit the centered <strong>BUY</strong> button before the AIs! If an AI claims it first or vetoes, <strong>BUY</strong> flashes <strong>DENIED!</strong> Players cannot buy a card they themselves discarded.</div>
+          <div><strong>Reflex Buying (Unlimited, No Self-Buy):</strong> When a player draws from Stock, hit the <strong>BUY</strong> button before the AIs! If an AI claims it first or vetoes, <strong>BUY</strong> flashes <strong>DENIED!</strong> Players cannot buy a card they themselves discarded.</div>
           <div><strong>Strict Joker Taboo:</strong> Discarding a Joker is forbidden unless your hand holds only Jokers with no legal table layoff.</div>
-          <div><strong>NEW Cards &amp; Controls:</strong> Newly received cards glow <strong>NEW</strong> until tapped or hovered for &gt;0.5s; during your turn, the first tap clears <strong>NEW</strong> and the second tap plays. Tap Stock or Discard to draw directly (use <strong>History</strong> under Discard to inspect). Build sets/runs across turns in the Contract Builder and tap <strong>Lay Down</strong> to confirm. Drag any non-Joker card to Discard to end your turn.</div>
+          <div><strong>NEW Cards &amp; Controls:</strong> Newly received cards glow <strong>NEW</strong> until tapped or hovered for &gt;0.5s; during your turn, the first tap clears <strong>NEW</strong> and the second tap plays. Tap Stock or Discard to draw directly (use <strong>History</strong> under Discard to inspect). Build sets/runs across turns in the Contract Builder and tap <strong>Lay Down</strong> to lock your contract in place. Drag any non-Joker card to Discard to end your turn.</div>
           <div><strong>Scoring (Lowest Total Wins):</strong> 2–7 = 5 pts, 8–K = 10 pts, Ace = 20 pts, Joker = 50 pts.</div>
         </div>
       </div>

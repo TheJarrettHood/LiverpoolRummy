@@ -156,7 +156,8 @@ export function renderTutorialOverlay(steps) {
 
 export function renderAll() {
   const roundDef = ROUNDS[state.roundIdx];
-  document.getElementById('roundPill').textContent = `R${roundDef.num}/7 • ${roundDef.name}`;
+  const roundPill = document.getElementById('roundPill');
+  if (roundPill) roundPill.textContent = `R${roundDef.num}/7 • ${roundDef.name}`;
 
   // 1. Opponents Bar
   const oppBar = document.getElementById('opponentsBar');
@@ -194,7 +195,7 @@ export function renderAll() {
     ? renderCardHTML(topDiscard, 'md')
     : `<div class="empty-discard">Empty</div>`;
 
-  // 3. Table Melds (preserve scroll position across re-renders)
+  // 3. Center Table Melds (Opponents' contracts; player's contract stays locked in Contract Builder)
   const human = state.players[0];
   const isHumanPlay = state.turnIdx === 0 && state.phase === 'PLAY';
   const draggingCard = (drag.started && (drag.source === 'hand' || drag.source === 'staging')) ? drag.card : null;
@@ -202,16 +203,24 @@ export function renderAll() {
 
   const meldsEl = document.getElementById('meldsContainer');
   const prevScrollTop = meldsEl.scrollTop;
+  const opponentMelds = state.tableMelds.filter(m => m.ownerIdx !== 0);
 
-  if (state.tableMelds.length === 0) {
-    meldsEl.innerHTML = `
-      <div class="melds-empty">
-        <div>No contracts laid down yet.</div>
-        <div style="font-size:11px; opacity:0.8;">Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.</div>
-      </div>
-    `;
+  if (opponentMelds.length === 0) {
+    meldsEl.innerHTML = human.isDown
+      ? `
+        <div class="melds-empty">
+          <div>No opponent contracts laid down yet.</div>
+          <div style="font-size:11px; opacity:0.8;">Your contract is locked below — lay off onto your sets/runs or opponents' melds when they go down!</div>
+        </div>
+      `
+      : `
+        <div class="melds-empty">
+          <div>No contracts laid down yet.</div>
+          <div style="font-size:11px; opacity:0.8;">Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.</div>
+        </div>
+      `;
   } else {
-    meldsEl.innerHTML = state.tableMelds.map(m => {
+    meldsEl.innerHTML = opponentMelds.map(m => {
       const isSwap = canInteractMelds && canSwapJokerInMeld(draggingCard, m) !== -1;
       const isLay = canInteractMelds && !isSwap && canLayOffOnMeld(draggingCard, m);
 
@@ -236,21 +245,57 @@ export function renderAll() {
   }
   meldsEl.scrollTop = prevScrollTop;
 
-  // 4. Persistent Contract Builder Tray (Above Hand & Controls)
+  // 4. Persistent Contract Builder Tray (Docked left of Stock & Discard; locks contract in place when down)
   const contractTray = document.getElementById('contractTray');
   const stagingContainer = document.getElementById('stagingSlotsContainer');
-  const contractReqPill = document.getElementById('contractReqPill');
+  const titleLabel = document.getElementById('contractTitleLabel');
+  const lockedBadge = document.getElementById('contractLockedBadge');
   const layDownBtn = document.getElementById('btnLayDown');
   const allSlotsValid = state.stagingSlots.length > 0 && state.stagingSlots.every(slot =>
     Boolean(slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards))
   );
 
   if (contractTray && stagingContainer && layDownBtn) {
+    contractTray.classList.toggle('is-down', human.isDown);
+    if (titleLabel) titleLabel.textContent = human.isDown ? 'YOUR CONTRACT' : 'CONTRACT BUILDER';
+    stagingContainer.hidden = false;
+
     if (human.isDown) {
-      contractTray.hidden = true;
+      layDownBtn.hidden = true;
+      if (lockedBadge) lockedBadge.hidden = false;
+
+      const humanMelds = state.tableMelds.filter(m => m.ownerIdx === 0);
+      stagingContainer.dataset.slotCount = String(humanMelds.length || state.stagingSlots.length);
+
+      let setCount = 0;
+      let runCount = 0;
+      stagingContainer.innerHTML = humanMelds.map(m => {
+        const slotLabel = m.type === 'set' ? `SET ${++setCount}` : `RUN ${++runCount}`;
+        const isSwap = canInteractMelds && canSwapJokerInMeld(draggingCard, m) !== -1;
+        const isLay = canInteractMelds && !isSwap && canLayOffOnMeld(draggingCard, m);
+        const cls = isSwap ? 'can-swap' : (isLay ? 'can-layoff' : '');
+        const statusHTML = isSwap
+          ? '<span class="meld-action-tag">SWAP JOKER</span>'
+          : (isLay
+              ? '<span class="meld-action-tag">+ LAY OFF</span>'
+              : '<span class="staging-status locked-status">🔒 LOCKED</span>');
+        const cardsHTML = m.type === 'run' && m.slots
+          ? m.slots.map(s => renderCardHTML(s.card, 'mini', '', s)).join('')
+          : m.cards.map(c => renderCardHTML(c, 'mini')).join('');
+
+        return `
+          <div class="staging-slot locked-meld meld-group ${cls}" data-meld-id="${m.id}">
+            <div class="staging-head">
+              <span>${slotLabel}</span>
+              ${statusHTML}
+            </div>
+            <div class="staging-cards meld-cards">${cardsHTML}</div>
+          </div>
+        `;
+      }).join('');
     } else {
-      contractTray.hidden = false;
-      if (contractReqPill) contractReqPill.textContent = roundDef.name;
+      layDownBtn.hidden = false;
+      if (lockedBadge) lockedBadge.hidden = true;
       stagingContainer.dataset.slotCount = String(state.stagingSlots.length);
 
       stagingContainer.innerHTML = state.stagingSlots.map((slot, sIdx) => {
@@ -313,14 +358,10 @@ export function renderAll() {
   }
   renderBuyButton();
 
-  // 6. Player Hand & Badges
+  // 6. Player Hand & Points Badge
   const allHumanUnplayed = [...human.hand, ...state.stagingSlots.flatMap(s => s.cards)];
-  const downBadge = document.getElementById('humanDownBadge');
-  if (downBadge) downBadge.style.display = human.isDown ? 'inline-block' : 'none';
   const ptsBadge = document.getElementById('humanPtsBadge');
   if (ptsBadge) ptsBadge.textContent = `Hand: ${handPoints(allHumanUnplayed)} pts`;
-  const scoreBadge = document.getElementById('humanScoreBadge');
-  if (scoreBadge) scoreBadge.textContent = `Total: ${human.totalScore}`;
 
   renderHandOnly();
 
