@@ -25,3 +25,4 @@ export const DEFAULT_SETTINGS = {
   animPace: 1.0       // 0.6 (Brisk) .. 1.5 (Very Slow)
 };
 export const SETTINGS_STORAGE_KEY = 'liverpool_rummy_settings_v1';
+export const SAVE_STORAGE_KEY = 'liverpool_rummy_save_v1';

@@ -256,3 +256,74 @@ export function canDiscardJokerFallback(hand, isDown, tableMelds) {
   if (!isDown) return true;
   return !hand.some(j => tableMelds.some(m => canLayOffOnMeld(j, m)));
 }
+
+/**
+ * Returns a Set of ranks that appear in more than one set meld within validatedMelds.
+ */
+export function findDuplicateSetRanks(validatedMelds) {
+  const counts = new Map();
+  const dups = new Set();
+  for (const m of validatedMelds) {
+    if (!m || m.type !== 'set') continue;
+    const prev = counts.get(m.rank) || 0;
+    counts.set(m.rank, prev + 1);
+    if (prev >= 1) dups.add(m.rank);
+  }
+  return dups;
+}
+
+/**
+ * Returns a Set of slot indices whose valid runs share the same suit and form
+ * directly adjacent sequences (e.g. A-2-3-4♠ and 5-6-7-8♠).
+ */
+export function findAdjacentSameSuitRunIndices(validatedSlots) {
+  const indices = new Set();
+  for (let i = 0; i < validatedSlots.length; i++) {
+    const a = validatedSlots[i];
+    if (!a || a.type !== 'run' || !a.slots || a.slots.length === 0) continue;
+    const aStart = a.slots[0].val;
+    const aEnd = a.slots[a.slots.length - 1].val;
+    for (let j = i + 1; j < validatedSlots.length; j++) {
+      const b = validatedSlots[j];
+      if (!b || b.type !== 'run' || b.suit !== a.suit || !b.slots || b.slots.length === 0) continue;
+      const bStart = b.slots[0].val;
+      const bEnd = b.slots[b.slots.length - 1].val;
+      if (aEnd + 1 === bStart || bEnd + 1 === aStart) {
+        indices.add(i);
+        indices.add(j);
+      }
+    }
+  }
+  return indices;
+}
+
+/**
+ * Splits a valid 8+ card run into two valid 4+ card runs of the same suit.
+ */
+export function splitRunCards(cards) {
+  if (!cards || cards.length < 8) return null;
+  const v = validateRun(cards);
+  if (!v || !v.slots || v.slots.length < 8) return null;
+
+  const slots = v.slots;
+  const n = slots.length;
+  const mid = Math.floor(n / 2);
+  const candidates = [];
+  for (let d = 0; d <= n; d++) {
+    const left = mid - d;
+    if (left >= 4 && left <= n - 4) candidates.push(left);
+    if (d > 0) {
+      const right = mid + d;
+      if (right >= 4 && right <= n - 4) candidates.push(right);
+    }
+  }
+
+  for (const k of candidates) {
+    const firstCards = slots.slice(0, k).map(s => s.card);
+    const secondCards = slots.slice(k).map(s => s.card);
+    if (validateRun(firstCards) && validateRun(secondCards)) {
+      return { firstCards, secondCards };
+    }
+  }
+  return null;
+}

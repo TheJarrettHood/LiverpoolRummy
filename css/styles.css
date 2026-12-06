@@ -295,12 +295,13 @@ html, body {
   background: var(--glass);
   border: 1px solid var(--glass-border);
   border-radius: 12px;
-  padding: 6px 7px;
+  padding: 5px 6px;
   display: flex;
   flex-direction: column;
   gap: 3px;
   transition: all 0.25s ease;
   position: relative;
+  min-width: 0;
 }
 
 .opp-card.active-turn {
@@ -336,30 +337,50 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px;
+  min-width: 0;
 }
 
 .opp-name {
   font-family: 'Outfit', sans-serif;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: #fff;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.opp-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .down-badge {
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 800;
   background: var(--emerald-glow);
   color: #052e16;
   padding: 1px 4px;
   border-radius: 4px;
   letter-spacing: 0.04em;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+.split-badge {
+  font-size: 8px;
+  font-weight: 800;
+  background: var(--gold);
+  color: #1c1917;
+  padding: 1px 4px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  line-height: 1.2;
 }
 
 .opp-stats {
@@ -373,9 +394,16 @@ html, body {
 
 .opp-cards-pill {
   background: rgba(255,255,255,0.1);
-  padding: 1px 5px;
+  padding: 1px 4px;
   border-radius: 5px;
   color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1.15;
 }
 
 /* Floating AI Action Pill (rendered in #animLayer so re-renders never erase it) */
@@ -430,6 +458,8 @@ html, body {
   position: absolute;
   margin: 0 !important;
   pointer-events: none;
+  border-radius: 9px;
+  overflow: hidden;
   will-change: transform, opacity;
   transition: transform 0.48s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
@@ -443,6 +473,7 @@ html, body {
 .table-zone {
   flex: 1;
   min-height: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   padding: 4px 10px;
@@ -450,22 +481,28 @@ html, body {
   overflow: hidden;
 }
 
-/* Stock & Discard Strip (Docked right of Contract Builder) */
+/* Floating Lower-Right Symmetrical Stock & Discard Tray */
 .piles-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-shrink: 0;
-  padding: 0 0 0 8px;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  position: absolute;
+  right: 16px;
+  bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(68px, 1fr));
+  gap: 10px;
+  padding: 8px 10px 9px;
+  border-radius: 16px;
+  background: rgba(5, 24, 17, 0.84);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(245, 197, 66, 0.28);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .pile-wrapper {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
 }
 
 .pile-label {
@@ -476,16 +513,39 @@ html, body {
   color: #a7f3d0;
 }
 
+.pile-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 20px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: #a7f3d0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
 .pile-history-btn {
-  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 20px;
+  margin-top: 0;
   background: rgba(255, 255, 255, 0.1);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #cbd5e1;
   border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 9.5px;
+  padding: 2px 6px;
+  font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, transform 0.1s;
 }
@@ -498,8 +558,8 @@ html, body {
 .pile-history-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 
 .card-slot {
-  width: 58px;
-  height: 82px;
+  width: 60px;
+  height: 86px;
   border-radius: 10px;
   position: relative;
   cursor: pointer;
@@ -605,7 +665,7 @@ html, body {
   background: rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(255,255,255,0.08);
   border-radius: 14px;
-  padding: 8px;
+  padding: 8px 8px 146px;
   display: flex;
   flex-wrap: wrap;
   align-content: flex-start;
@@ -684,13 +744,12 @@ html, body {
   box-shadow: 0 0 0 2.5px var(--gold), 0 0 20px rgba(245, 197, 66, 0.85);
 }
 
-/* 4. Action Dock: Persistent Contract Builder + Stock & Discard */
+/* 4. Action Dock: Full-Width Persistent Contract Builder */
 .action-dock {
   flex-shrink: 0;
   display: flex;
   align-items: stretch;
-  gap: 8px;
-  padding: 6px 8px 7px;
+  padding: 6px 10px 7px;
   background: linear-gradient(180deg, rgba(5, 24, 17, 0.88) 0%, rgba(4, 19, 13, 0.95) 100%);
   border-top: 1px solid rgba(245, 197, 66, 0.28);
   touch-action: none;
@@ -712,25 +771,17 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .contract-tray-title {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
   min-width: 0;
-}
-
-.contract-title-label {
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  color: #e2e8f0;
-  text-transform: uppercase;
-  white-space: nowrap;
+  overflow: hidden;
 }
 
 .contract-tray .round-pill {
@@ -739,6 +790,9 @@ html, body {
   font-weight: 700;
   text-transform: none;
   letter-spacing: 0.01em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .contract-tray .hand-pts-pill {
@@ -753,9 +807,63 @@ html, body {
   font-weight: 800;
   letter-spacing: 0.04em;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .contract-locked-pill[hidden] {
   display: none;
+}
+
+.contract-tray-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.split-run-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 197, 66, 0.4);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 0.12s, background 0.15s, border-color 0.15s, box-shadow 0.15s, color 0.15s;
+}
+.split-run-btn[hidden] {
+  display: none;
+}
+.split-run-btn:hover {
+  background: rgba(245, 197, 66, 0.18);
+  border-color: rgba(245, 197, 66, 0.7);
+}
+.split-run-btn:active {
+  transform: scale(0.95);
+}
+.split-run-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.split-run-btn.active {
+  background: linear-gradient(135deg, #f5c542, #d97706);
+  border-color: #fde047;
+  color: #1c1917;
+  box-shadow: 0 0 12px rgba(245, 197, 66, 0.45);
+}
+.split-run-btn.pending {
+  border-style: dashed;
+  border-color: #fbbf24;
+  background: rgba(245, 197, 66, 0.14);
+  color: #fef08a;
+}
+.split-run-btn.needs-split:not(.active) {
+  border-color: #fde047;
+  background: rgba(245, 197, 66, 0.2);
+  color: var(--gold);
+  animation: pulseGlow 1.5s infinite;
 }
 
 .lay-down-btn {
@@ -770,6 +878,7 @@ html, body {
   cursor: not-allowed;
   opacity: 0.65;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 0.12s, background 0.15s, border-color 0.15s, box-shadow 0.15s, opacity 0.15s;
 }
 
@@ -846,6 +955,17 @@ html, body {
 
 .staging-slot.invalid {
   border-color: rgba(248, 113, 113, 0.65);
+}
+
+.staging-slot.needs-split {
+  border-style: dashed;
+  border-color: var(--gold);
+  background: rgba(245, 197, 66, 0.11);
+}
+.staging-slot.split-pending {
+  border-style: dashed;
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.11);
 }
 
 .staging-slot.locked-meld {
@@ -931,6 +1051,16 @@ html, body {
   background: rgba(239, 68, 68, 0.25);
   color: #fecaca;
 }
+.staging-slot.needs-split .staging-status {
+  background: rgba(245, 197, 66, 0.25);
+  color: #fde047;
+  border: 1px solid rgba(245, 197, 66, 0.45);
+}
+.staging-slot.split-pending .staging-status {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fef08a;
+  border: 1px solid rgba(245, 197, 66, 0.45);
+}
 .staging-slot.locked-meld .staging-status.locked-status {
   background: rgba(34, 197, 94, 0.22);
   color: #86efac;
@@ -949,7 +1079,7 @@ html, body {
 .staging-card-wrap {
   display: flex;
   flex-shrink: 0;
-  margin-left: -10px;
+  margin-left: -6px;
   cursor: grab;
   touch-action: none;
 }
@@ -1020,12 +1150,12 @@ html, body {
 
 /* Standard Discard Card */
 .pcard.md {
-  width: 58px;
-  height: 82px;
+  width: 60px;
+  height: 86px;
   padding: 4px 5px;
 }
-.pcard.md .corner { font-size: 13px; }
-.pcard.md .center-suit { font-size: 26px; }
+.pcard.md .corner { font-size: 13.5px; }
+.pcard.md .center-suit { font-size: 27px; }
 
 /* Mini Table Meld Card */
 .pcard.mini {
@@ -1033,21 +1163,31 @@ html, body {
   height: 48px;
   padding: 2px 3px;
   border-radius: 5px;
-  margin-left: -10px;
+  margin-left: -6px;
+  overflow: hidden;
 }
 .pcard.mini:first-child { margin-left: 0; }
 .pcard.mini .corner { font-size: 9.5px; }
 .pcard.mini .center-suit { font-size: 15px; }
+.meld-cards .pcard.mini:not(:last-child) .corner.bottom-right,
+.staging-cards .staging-card-wrap:not(:last-child) .pcard.mini .corner.bottom-right {
+  opacity: 0;
+}
 .pcard.mini .joker-rep {
   position: absolute;
   z-index: 2;
   bottom: 2px;
   left: 2px;
-  right: 2px;
-  font-size: 8px;
+  right: auto;
+  max-width: calc(100% - 4px);
+  padding: 0 3px;
+  font-size: 7.5px;
   font-weight: 800;
-  text-align: center;
-  background: rgba(124, 58, 237, 0.14);
+  line-height: 1.2;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  background: rgba(124, 58, 237, 0.2);
   border-radius: 3px;
   color: #5b21b6;
 }
@@ -1083,7 +1223,13 @@ html, body {
   transform: translate(-50%, -82%) scale(1.12) rotate(-2deg);
   box-shadow: 0 18px 34px rgba(0, 0, 0, 0.65), 0 0 0 2.5px var(--gold);
   border-radius: 10px;
+  overflow: hidden;
   will-change: left, top;
+}
+.drag-ghost .pcard,
+.drag-ghost .stock-back {
+  border-radius: 9px;
+  box-shadow: none;
 }
 
 .hand-gap-slot {
@@ -1206,6 +1352,12 @@ html, body {
 .sort-pill-btn:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
+}
+.sort-pill-btn.active {
+  background: linear-gradient(135deg, rgba(245, 197, 66, 0.3), rgba(217, 119, 6, 0.2));
+  border-color: var(--gold);
+  color: var(--gold);
+  box-shadow: 0 0 10px rgba(245, 197, 66, 0.28);
 }
 
 .hand-pts-pill {
@@ -1600,55 +1752,83 @@ html, body {
 }
 .rules-list strong { color: var(--gold); }
 
+/* Save / Load Modal */
+.save-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.save-slot-summary {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fde047;
+  line-height: 1.4;
+}
+
+.save-hint {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.save-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.save-btn-row .act-btn {
+  flex: 1 1 0;
+  justify-content: center;
+  padding: 8px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.save-btn-row .act-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.save-code-input {
+  width: 100%;
+  resize: vertical;
+  background: rgba(2, 12, 8, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  padding: 8px;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.35;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.save-code-input:focus {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+
 /* Responsive Mobile, Tablet & Desktop Scaling */
-@media (max-width: 459px) {
-  .action-dock {
-    gap: 6px;
-    padding: 5px 6px 6px;
-  }
+@media (max-width: 390px) {
   .piles-row {
-    gap: 6px;
-    padding-left: 6px;
+    right: 12px;
+    bottom: 8px;
+    gap: 8px;
+    padding: 7px 8px 8px;
+    grid-template-columns: repeat(2, minmax(60px, 1fr));
   }
-  .piles-row .card-slot, .piles-row .pcard.md {
-    width: 50px;
-    height: 72px;
-    padding: 3px 4px;
+  .card-slot, .pcard.md {
+    width: 54px;
+    height: 76px;
   }
-  .piles-row .pcard.md .corner { font-size: 12px; }
-  .piles-row .pcard.md .center-suit { font-size: 22px; }
-  .pile-label {
-    font-size: 8.5px;
-    letter-spacing: 0.02em;
-  }
-  .pile-history-btn {
-    padding: 1px 7px;
-    font-size: 8.5px;
-  }
-  .contract-title-label { font-size: 9.5px; }
-  .contract-tray .round-pill,
-  .contract-tray .hand-pts-pill {
-    font-size: 9.5px;
-    padding: 2px 6px;
-  }
-  .lay-down-btn {
-    padding: 4px 10px;
-    font-size: 10.5px;
-  }
-  .staging-bar { gap: 4px; }
-  .staging-slot {
-    padding: 4px;
-    min-height: 66px;
-  }
-  .staging-head {
-    font-size: 8.5px;
-    gap: 2px;
-    flex-wrap: wrap;
-  }
-  .staging-status {
-    font-size: 8px;
-    padding: 1px 4px;
-  }
+  .pcard.md .corner { font-size: 12.5px; }
+  .pcard.md .center-suit { font-size: 24px; }
 }
 
 @media (min-width: 640px) {
@@ -1658,13 +1838,18 @@ html, body {
     border-radius: 22px;
     border: 1px solid rgba(245, 197, 66, 0.25);
   }
+  .melds-scroll {
+    padding: 10px 10px 160px;
+  }
   .action-dock {
     padding: 7px 12px 8px;
-    gap: 12px;
   }
   .piles-row {
-    gap: 10px;
-    padding-left: 12px;
+    right: 18px;
+    bottom: 12px;
+    gap: 12px;
+    padding: 9px 12px 10px;
+    grid-template-columns: repeat(2, minmax(76px, 1fr));
   }
   .card-slot, .pcard.md {
     width: 68px;
@@ -1672,6 +1857,11 @@ html, body {
   }
   .pcard.md .corner { font-size: 15px; }
   .pcard.md .center-suit { font-size: 30px; }
+  .pile-meta-pill,
+  .pile-history-btn {
+    font-size: 9.5px;
+    min-height: 22px;
+  }
   .staging-slot {
     min-height: 86px;
   }
@@ -1683,7 +1873,7 @@ html, body {
   }
   .pcard.mini .corner { font-size: 11px; }
   .pcard.mini .center-suit { font-size: 17px; }
-  .staging-card-wrap { margin-left: -10px; }
+  .staging-card-wrap { margin-left: -6px; }
   .staging-card-wrap:first-child { margin-left: 0; }
 
   .pcard.hand-card {
@@ -1706,14 +1896,18 @@ html, body {
     gap: 10px;
     padding: 6px 14px;
   }
+  .melds-scroll {
+    padding: 10px 12px 176px;
+  }
   .action-dock {
     padding: 8px 14px 9px;
-    gap: 14px;
   }
   .piles-row {
-    justify-content: flex-end;
-    padding: 0 0 0 14px;
-    gap: 12px;
+    right: 22px;
+    bottom: 14px;
+    gap: 14px;
+    padding: 10px 14px 11px;
+    grid-template-columns: repeat(2, minmax(84px, 1fr));
   }
   .card-slot, .pcard.md {
     width: 76px;

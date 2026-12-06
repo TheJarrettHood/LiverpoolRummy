@@ -168,7 +168,7 @@ export function findBestContract(hand, roundDef) {
   let bestChoice = null;
   let bestScore = Infinity;
 
-  function backtrack(idx, usedNaturalIds, jokersLeft, chosen, lastSetIdx, lastRunIdx) {
+  function backtrack(idx, usedNaturalIds, usedSetRanks, jokersLeft, chosen, lastSetIdx, lastRunIdx) {
     if (idx === reqs.length) {
       let leftoverDeadwood = jokersLeft * 50;
       let naturalsLeft = 0;
@@ -204,14 +204,17 @@ export function findBestContract(hand, roundDef) {
     for (let i = startIdx; i < pool.length; i++) {
       const cand = pool[i];
       if (cand.jokersNeeded > jokersLeft) continue;
+      if (type === 'set' && usedSetRanks.has(cand.rank)) continue;
       if (cand.naturals.some(c => usedNaturalIds.has(c.id))) continue;
 
       for (const c of cand.naturals) usedNaturalIds.add(c.id);
+      if (type === 'set') usedSetRanks.add(cand.rank);
       chosen.push(cand);
 
       backtrack(
         idx + 1,
         usedNaturalIds,
+        usedSetRanks,
         jokersLeft - cand.jokersNeeded,
         chosen,
         type === 'set' ? i : lastSetIdx,
@@ -219,11 +222,12 @@ export function findBestContract(hand, roundDef) {
       );
 
       chosen.pop();
+      if (type === 'set') usedSetRanks.delete(cand.rank);
       for (const c of cand.naturals) usedNaturalIds.delete(c.id);
     }
   }
 
-  backtrack(0, new Set(), jokers.length, [], -1, -1);
+  backtrack(0, new Set(), new Set(), jokers.length, [], -1, -1);
   if (!bestChoice) return null;
 
   // Materialize real validated melds with distinct Joker objects

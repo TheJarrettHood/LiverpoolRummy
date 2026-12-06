@@ -65,7 +65,7 @@ export function animateCardFlight(fromTarget, toTarget, card, faceDown = false, 
     wrapper.style.transitionDuration = `${effDuration}ms`;
 
     if (faceDown || !card) {
-      wrapper.innerHTML = `<div class="stock-back" style="border-width:2px; font-size:10px;"><span>★</span></div>`;
+      wrapper.innerHTML = `<div class="stock-back" style="border-width:2px; font-size:10px; border-radius:9px; box-shadow:none;"><span>★</span></div>`;
     } else {
       wrapper.innerHTML = renderCardHTML(card, 'mini');
       const innerCard = wrapper.firstElementChild;
@@ -73,6 +73,8 @@ export function animateCardFlight(fromTarget, toTarget, card, faceDown = false, 
         innerCard.style.width = `${flyW}px`;
         innerCard.style.height = `${flyH}px`;
         innerCard.style.marginLeft = '0';
+        innerCard.style.borderRadius = '9px';
+        innerCard.style.boxShadow = 'none';
       }
     }
 

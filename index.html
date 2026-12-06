@@ -54,6 +54,10 @@
                 <span class="menu-item-icon" aria-hidden="true">📖</span>
                 <span>Rules</span>
               </button>
+              <button class="header-menu-item" type="button" data-open-modal="saveLoadModal">
+                <span class="menu-item-icon" aria-hidden="true">💾</span>
+                <span>Save / Load</span>
+              </button>
               <hr class="header-menu-sep" />
               <button class="header-menu-item danger-item" type="button" data-open-modal="newGameModal">
                 <span class="menu-item-icon" aria-hidden="true">🔄</span>
@@ -75,6 +79,26 @@
             <div style="font-size:11px; opacity:0.8;">Complete this round's contract to lay down &amp; lay off!</div>
           </div>
         </div>
+
+        <div class="piles-row" id="pilesRow">
+          <div class="pile-wrapper">
+            <div class="pile-label">Stock</div>
+            <div class="card-slot" id="stockSlot" style="touch-action:none;" title="Drag or tap to draw from Stock">
+              <div class="stock-back">
+                <div>★</div>
+                <span>STOCK</span>
+              </div>
+            </div>
+            <span class="pile-meta-pill"><span id="stockCount">0</span> left</span>
+          </div>
+          <div class="pile-wrapper">
+            <div class="pile-label">Discard</div>
+            <div class="card-slot" id="discardSlot" style="touch-action:none;" title="Tap or drag to draw top Discard • Drag card here to discard">
+              <div class="empty-discard">Empty</div>
+            </div>
+            <button class="pile-history-btn" type="button" id="btnDiscardHistory">History (<span id="discardCount">0</span>)</button>
+          </div>
+        </div>
       </main>
 
       <!-- Prominent Centered Round Start Gate -->
@@ -86,46 +110,29 @@
       </div>
     </div><!-- /.upper-stage -->
 
-    <!-- 4. Action Dock: Persistent Contract Builder + Stock & Discard -->
-    <section class="action-dock" id="actionDock" aria-label="Contract Builder and Card Piles">
+    <!-- 4. Action Dock: Full-Width Persistent Contract Builder -->
+    <section class="action-dock" id="actionDock" aria-label="Contract Builder">
       <div class="contract-tray" id="contractTray" aria-label="Contract Builder">
         <div class="contract-tray-head">
           <div class="contract-tray-title">
-            <span class="contract-title-label" id="contractTitleLabel">CONTRACT BUILDER</span>
             <span class="round-pill" id="roundPill">R1/7 • 2 Sets</span>
             <span class="info-pill hand-pts-pill" id="humanPtsBadge">Hand: 0 pts</span>
           </div>
-          <button class="lay-down-btn" type="button" id="btnLayDown" disabled>Lay Down</button>
-          <span class="info-pill green contract-locked-pill" id="contractLockedBadge" hidden>🔒 LOCKED</span>
+          <div class="contract-tray-actions">
+            <button class="split-run-btn" type="button" id="btnSplitRun" aria-pressed="false" hidden>Split</button>
+            <button class="lay-down-btn" type="button" id="btnLayDown" disabled>Lay Down</button>
+            <span class="info-pill green contract-locked-pill" id="contractLockedBadge" hidden>🔒 LOCKED</span>
+          </div>
         </div>
         <div class="staging-bar" id="stagingSlotsContainer"></div>
-      </div>
-
-      <div class="piles-row" id="pilesRow">
-        <div class="pile-wrapper">
-          <div class="pile-label">Stock (<span id="stockCount">0</span>)</div>
-          <div class="card-slot" id="stockSlot" style="touch-action:none;" title="Drag or tap to draw from Stock">
-            <div class="stock-back">
-              <div>★</div>
-              <span>STOCK</span>
-            </div>
-          </div>
-        </div>
-        <div class="pile-wrapper">
-          <div class="pile-label">Discard (<span id="discardCount">0</span>)</div>
-          <div class="card-slot" id="discardSlot" style="touch-action:none;" title="Tap or drag to draw top Discard • Drag card here to discard">
-            <div class="empty-discard">Empty</div>
-          </div>
-          <button class="pile-history-btn" type="button" id="btnDiscardHistory">History</button>
-        </div>
       </div>
     </section>
 
     <!-- 5. Player Hand Tray (Drag & Drop + Sort + Reflex BUY Controls) -->
     <section class="hand-tray" id="handTray">
       <div class="hand-sort-row">
-        <button class="sort-pill-btn" type="button" id="btnSortSet">Sort: Sets</button>
-        <button class="sort-pill-btn" type="button" id="btnSortRun">Sort: Runs</button>
+        <button class="sort-pill-btn active" type="button" id="btnSortSet" aria-pressed="true">Sort: Sets</button>
+        <button class="sort-pill-btn" type="button" id="btnSortRun" aria-pressed="false">Sort: Runs</button>
         <button class="buy-race-btn" type="button" id="btnBuyRace" disabled>
           <span class="buy-timer-fill" id="buyTimerFill"></span>
           <span class="buy-btn-label" id="buyBtnLabel">BUY</span>
@@ -185,8 +192,8 @@
             R7: 3 Runs (12 cards — go out when you lay down)
           </div>
           <div><strong>Flip to Begin &amp; Deck Expansion:</strong> Review and organize your dealt hand before tapping <strong>Flip to Begin</strong>. If Stock ever runs out, a fresh 54-card deck is added directly to Stock (the Discard pile is never reshuffled).</div>
-          <div><strong>Melds &amp; Locked Table Jokers:</strong> A <em>Set</em> is 3+ cards of the same rank. A <em>Run</em> is 4+ consecutive cards of the same suit (Ace high or low, no wrap). Jokers played in a table run are locked to their represented card and can only be picked up by swapping the exact natural card they represent.</div>
-          <div><strong>Reflex Buying (Unlimited, No Self-Buy):</strong> When a player draws from Stock, hit the <strong>BUY</strong> button before the AIs! If an AI claims it first or vetoes, <strong>BUY</strong> flashes <strong>DENIED!</strong> Players cannot buy a card they themselves discarded.</div>
+          <div><strong>Melds, Distinct Sets &amp; Split Runs:</strong> A <em>Set</em> is 3+ cards of the same rank (you cannot lay down two sets of the same rank). A <em>Run</em> is 4+ consecutive cards of the same suit (Ace high or low, no wrap). On 2+ run rounds, tap <strong>Split</strong> to announce a split run <strong>one turn prior</strong> to laying down two consecutive same-suit runs (e.g. A-2-3-4 &amp; 5-6-7-8). Jokers in a table run stay locked to their represented card until swapped with that exact natural card.</div>
+          <div><strong>Reflex Buying (Unlimited, No Self-Buy):</strong> When an opponent discards (or passes a discard to draw Stock), the <strong>BUY</strong> timer starts right away! Hit <strong>BUY</strong> to claim it (+1 penalty from Stock) before another AI claims it or the next opponent wants it—otherwise <strong>BUY</strong> flashes <strong>DENIED!</strong></div>
           <div><strong>Strict Joker Taboo:</strong> Discarding a Joker is forbidden unless your hand holds only Jokers with no legal table layoff.</div>
           <div><strong>NEW Cards &amp; Controls:</strong> Newly received cards glow <strong>NEW</strong> until tapped or hovered for &gt;0.5s; during your turn, the first tap clears <strong>NEW</strong> and the second tap plays. Tap Stock or Discard to draw directly (use <strong>History</strong> under Discard to inspect). Build sets/runs across turns in the Contract Builder and tap <strong>Lay Down</strong> to lock your contract in place. Drag any non-Joker card to Discard to end your turn.</div>
           <div><strong>Scoring (Lowest Total Wins):</strong> 2–7 = 5 pts, 8–K = 10 pts, Ace = 20 pts, Joker = 50 pts.</div>
@@ -224,6 +231,33 @@
           </div>
         </div>
         <button class="act-btn primary" type="button" data-close-modal="settingsModal" style="justify-content:center;">Done</button>
+      </div>
+    </div>
+
+    <!-- Save & Load Modal -->
+    <div class="modal-backdrop" id="saveLoadModal">
+      <div class="modal-box" style="max-width:380px;">
+        <div class="modal-header">
+          <h3 class="modal-title">Save &amp; Resume Game</h3>
+          <button class="close-btn" type="button" data-close-modal="saveLoadModal">✕</button>
+        </div>
+        <div class="save-section">
+          <div class="save-slot-summary" id="saveSlotSummary">No saved game on this device yet.</div>
+          <div class="save-hint">Progress auto-saves at the end of turns and rounds on this device.</div>
+          <div class="save-btn-row">
+            <button class="act-btn primary" type="button" id="btnSaveNow">💾 Save Now</button>
+            <button class="act-btn" type="button" id="btnLoadSaved" disabled>▶ Resume</button>
+            <button class="act-btn danger" type="button" id="btnDeleteSave" disabled>🗑 Clear</button>
+          </div>
+        </div>
+        <div class="save-section">
+          <label class="save-hint" for="saveCodeInput" style="color:#e2e8f0;">Transfer or Backup Save Code (<code>LR1:...</code>):</label>
+          <textarea id="saveCodeInput" class="save-code-input" rows="3" placeholder="Tap Copy Save Code or paste LR1:... code here"></textarea>
+          <div class="save-btn-row">
+            <button class="act-btn" type="button" id="btnCopySaveCode">📋 Copy Save Code</button>
+            <button class="act-btn primary" type="button" id="btnLoadSaveCode">📥 Load Code</button>
+          </div>
+        </div>
       </div>
     </div>
 

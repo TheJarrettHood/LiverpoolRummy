@@ -2,7 +2,7 @@ import { SUITS, RUN_SUIT_ORDER } from './constants.js';
 import { state, drag } from './state.js';
 import { canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
 import { getValidRect } from './animations.js';
-import { renderAll, renderHandOnly, renderCardHTML, showToast } from './ui.js';
+import { renderAll, renderHandOnly, renderCardHTML, showToast, syncSortButtonsUI } from './ui.js';
 
 let gameActions = null;
 let hoverNewTimer = null;
@@ -16,26 +16,47 @@ function clearHoverNewTimer() {
   hoverNewCardId = null;
 }
 
-export function sortHandBySet() {
+export function applyActiveSort() {
   const human = state.players[0];
-  if (!human) return;
-  human.hand.sort((a, b) => {
-    if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
-    if (a.rank !== b.rank) return a.rank - b.rank;
-    return SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit);
-  });
+  if (!human || (state.sortMode !== 'set' && state.sortMode !== 'run')) return false;
+  if (state.sortMode === 'set') {
+    human.hand.sort((a, b) => {
+      if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit);
+    });
+  } else {
+    human.hand.sort((a, b) => {
+      if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
+      const suitDiff = RUN_SUIT_ORDER.indexOf(a.suit) - RUN_SUIT_ORDER.indexOf(b.suit);
+      if (suitDiff !== 0) return suitDiff;
+      return a.rank - b.rank;
+    });
+  }
+  return true;
+}
+
+export function sortHandBySet() {
+  if (state.sortMode === 'set') {
+    state.sortMode = null;
+    syncSortButtonsUI();
+    return;
+  }
+  state.sortMode = 'set';
+  applyActiveSort();
+  syncSortButtonsUI();
   renderHandOnly();
 }
 
 export function sortHandByRun() {
-  const human = state.players[0];
-  if (!human) return;
-  human.hand.sort((a, b) => {
-    if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
-    const suitDiff = RUN_SUIT_ORDER.indexOf(a.suit) - RUN_SUIT_ORDER.indexOf(b.suit);
-    if (suitDiff !== 0) return suitDiff;
-    return a.rank - b.rank;
-  });
+  if (state.sortMode === 'run') {
+    state.sortMode = null;
+    syncSortButtonsUI();
+    return;
+  }
+  state.sortMode = 'run';
+  applyActiveSort();
+  syncSortButtonsUI();
   renderHandOnly();
 }
 
@@ -339,9 +360,12 @@ function onGlobalPointerUp(e) {
         let toIdx = insertIdx;
         if (toIdx < 0) toIdx = hand.length;
         if (oldIdx < toIdx) toIdx--;
-        hand.splice(Math.max(0, Math.min(hand.length, toIdx)), 0, moved);
+        const finalIdx = Math.max(0, Math.min(hand.length, toIdx));
+        hand.splice(finalIdx, 0, moved);
+        if (finalIdx !== oldIdx) state.sortMode = null;
       }
       renderAll();
+      gameActions?.saveProgress?.();
     } else if (target && target.kind === 'discard') {
       gameActions.discardCardFromHuman(cardId, -1);
       renderAll();
@@ -352,6 +376,7 @@ function onGlobalPointerUp(e) {
         const [moved] = hand.splice(oldIdx, 1);
         state.stagingSlots[target.id].cards.push(moved);
         renderAll();
+        gameActions?.saveProgress?.();
       }
     } else if (target && target.kind === 'meld') {
       gameActions.dropCardOnTableMeld(cardId, target.id, null);
@@ -372,13 +397,20 @@ function onGlobalPointerUp(e) {
     if (target && target.kind === 'hand') {
       const [moved] = fromSlot.cards.splice(sIdx, 1);
       const hand = state.players[0].hand;
-      const toIdx = insertIdx >= 0 ? Math.min(hand.length, insertIdx) : hand.length;
-      hand.splice(toIdx, 0, moved);
+      if (state.sortMode) {
+        hand.push(moved);
+        applyActiveSort();
+      } else {
+        const toIdx = insertIdx >= 0 ? Math.min(hand.length, insertIdx) : hand.length;
+        hand.splice(toIdx, 0, moved);
+      }
       renderAll();
+      gameActions?.saveProgress?.();
     } else if (target && target.kind === 'staging' && target.id !== fromSlotIdx) {
       const [moved] = fromSlot.cards.splice(sIdx, 1);
       state.stagingSlots[target.id].cards.push(moved);
       renderAll();
+      gameActions?.saveProgress?.();
     } else if (target && target.kind === 'discard') {
       gameActions.discardCardFromHuman(cardId, fromSlotIdx);
       renderAll();

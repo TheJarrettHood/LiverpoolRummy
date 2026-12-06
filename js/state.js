@@ -1,4 +1,4 @@
-import { DECK_COUNT, DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from './constants.js';
+import { ROUNDS, DECK_COUNT, DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY, SAVE_STORAGE_KEY } from './constants.js';
 
 function clampNumber(val, min, max, fallback) {
   const num = Number(val);
@@ -61,8 +61,16 @@ export const state = {
   buyRace: null,
   buyDeniedTimerId: null,
   buyDeniedText: '',
+  sortMode: 'set',
+  humanTurnNumber: 0,
+  splitRunDeclared: false,
+  splitReadyOnHumanTurn: null,
+  discardBoughtForTurn: false,
+  humanPassedBuyCardId: null,
+  forcedTakeDiscardForIdx: -1,
   tutorialOpen: false,
-  tutorialStep: 0
+  tutorialStep: 0,
+  modalPaused: false
 };
 
 // Unified Pointer Drag State
@@ -102,7 +110,7 @@ export function scheduleTimer(fn, ms, sessionId = state.sessionId) {
   const id = setTimeout(() => {
     activeTimers.delete(id);
     if (sessionId !== state.sessionId) return;
-    if (state.tutorialOpen) {
+    if (state.tutorialOpen || state.modalPaused) {
       pausedCallbacks.push(() => {
         if (sessionId === state.sessionId) fn();
       });
@@ -130,12 +138,8 @@ export function clearAllTimers() {
   }
 }
 
-export function pauseForTutorial() {
-  state.tutorialOpen = true;
-}
-
-export function resumeFromTutorial() {
-  state.tutorialOpen = false;
+function flushPausedCallbacks() {
+  if (state.tutorialOpen || state.modalPaused) return;
   const queued = pausedCallbacks.splice(0);
   if (queued.length > 0) {
     scheduleTimer(() => {
@@ -144,11 +148,37 @@ export function resumeFromTutorial() {
   }
 }
 
+export function pauseForTutorial() {
+  state.tutorialOpen = true;
+}
+
+export function resumeFromTutorial() {
+  state.tutorialOpen = false;
+  flushPausedCallbacks();
+}
+
+export function pauseForModal() {
+  state.modalPaused = true;
+}
+
+export function resumeFromModal() {
+  state.modalPaused = false;
+  flushPausedCallbacks();
+}
+
+export function isHumanSplitReady() {
+  return Boolean(
+    state.splitRunDeclared &&
+    state.splitReadyOnHumanTurn != null &&
+    state.humanTurnNumber >= state.splitReadyOnHumanTurn
+  );
+}
+
 export function sleep(ms) {
   return new Promise(resolve => {
     const id = setTimeout(() => {
       activeTimers.delete(id);
-      if (state.tutorialOpen) {
+      if (state.tutorialOpen || state.modalPaused) {
         pausedCallbacks.push(resolve);
       } else {
         resolve();
@@ -173,5 +203,183 @@ export function recordPlayerPick(playerIdx, card) {
 export function clearPlayerPicks(playerIdx) {
   if (state.playerPicked[playerIdx]) {
     state.playerPicked[playerIdx] = [];
+  }
+}
+
+/* -------------------- SAVE / LOAD SERIALIZATION -------------------- */
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function serializeGameState(s = state) {
+  if (!s || !Array.isArray(s.players) || s.players.length !== 4 || s.phase === 'ANIMATING') {
+    return null;
+  }
+
+  let turnIdx = s.turnIdx;
+  let phase = s.phase;
+  if (phase === 'BUYING' && s.buyRace) {
+    if (s.buyRace.mode === 'post_discard') {
+      turnIdx = s.buyRace.nextIdx;
+      phase = 'DRAW';
+    } else if (s.buyRace.mode === 'stock_pass') {
+      turnIdx = s.buyRace.activePlayerIdx;
+      phase = 'PLAY';
+    }
+  }
+
+  if (!['PRE_ROUND', 'DRAW', 'PLAY', 'ROUND_END'].includes(phase)) {
+    return null;
+  }
+
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    roundIdx: Number(s.roundIdx),
+    turnIdx: Number(turnIdx),
+    phase,
+    players: s.players.map(p => ({
+      idx: p.idx,
+      name: p.name,
+      isHuman: Boolean(p.isHuman),
+      hand: cloneJson(p.hand || []),
+      isDown: Boolean(p.isDown),
+      buysUsed: Number(p.buysUsed || 0),
+      totalScore: Number(p.totalScore || 0),
+      roundScore: Number(p.roundScore || 0),
+      turnCount: Number(p.turnCount || 0),
+      splitReadyTurn: p.splitReadyTurn ?? null
+    })),
+    stock: cloneJson(s.stock || []),
+    discard: cloneJson(s.discard || []),
+    tableMelds: cloneJson(s.tableMelds || []),
+    stagingSlots: cloneJson(s.stagingSlots || []),
+    seenCards: cloneJson(s.seenCards || []),
+    playerPicked: cloneJson(s.playerPicked || [[], [], [], []]),
+    meldIdCounter: Number(s.meldIdCounter || 1),
+    decksInPlay: Number(s.decksInPlay || DECK_COUNT),
+    nextCardId: Number(s.nextCardId || 1),
+    newCardIds: Array.from(s.newCardIds || []),
+    sortMode: s.sortMode === 'run' || s.sortMode === null ? s.sortMode : 'set',
+    humanTurnNumber: Number(s.humanTurnNumber || 0),
+    splitRunDeclared: Boolean(s.splitRunDeclared),
+    splitReadyOnHumanTurn: s.splitReadyOnHumanTurn ?? null,
+    discardBoughtForTurn: Boolean(s.discardBoughtForTurn),
+    humanPassedBuyCardId: s.humanPassedBuyCardId ?? null,
+    forcedTakeDiscardForIdx: Number.isInteger(s.forcedTakeDiscardForIdx) ? s.forcedTakeDiscardForIdx : -1
+  };
+}
+
+export function validateSaveSnapshot(snap) {
+  if (!snap || typeof snap !== 'object' || snap.version !== 1) return null;
+  if (!Number.isInteger(snap.roundIdx) || snap.roundIdx < 0 || snap.roundIdx >= ROUNDS.length) return null;
+  if (!Number.isInteger(snap.turnIdx) || snap.turnIdx < 0 || snap.turnIdx > 3) return null;
+  if (!['PRE_ROUND', 'DRAW', 'PLAY', 'ROUND_END'].includes(snap.phase)) return null;
+  if (!Array.isArray(snap.players) || snap.players.length !== 4) return null;
+  if (!snap.players.every(p => p && typeof p === 'object' && Array.isArray(p.hand))) return null;
+  if (!Array.isArray(snap.stock) || !Array.isArray(snap.discard) || !Array.isArray(snap.tableMelds) || !Array.isArray(snap.stagingSlots)) {
+    return null;
+  }
+
+  return {
+    version: 1,
+    savedAt: Number(snap.savedAt) || Date.now(),
+    roundIdx: snap.roundIdx,
+    turnIdx: snap.turnIdx,
+    phase: snap.phase,
+    players: snap.players.map((p, idx) => ({
+      idx: Number.isInteger(p.idx) ? p.idx : idx,
+      name: typeof p.name === 'string' && p.name ? p.name : `Player ${idx + 1}`,
+      isHuman: idx === 0 ? true : Boolean(p.isHuman),
+      hand: cloneJson(p.hand),
+      isDown: Boolean(p.isDown),
+      buysUsed: Number(p.buysUsed) || 0,
+      totalScore: Number(p.totalScore) || 0,
+      roundScore: Number(p.roundScore) || 0,
+      turnCount: Number(p.turnCount) || 0,
+      splitReadyTurn: p.splitReadyTurn != null ? Number(p.splitReadyTurn) : null
+    })),
+    stock: cloneJson(snap.stock),
+    discard: cloneJson(snap.discard),
+    tableMelds: cloneJson(snap.tableMelds),
+    stagingSlots: cloneJson(snap.stagingSlots),
+    seenCards: Array.isArray(snap.seenCards) ? cloneJson(snap.seenCards) : [],
+    playerPicked: Array.isArray(snap.playerPicked) && snap.playerPicked.length === 4
+      ? cloneJson(snap.playerPicked)
+      : [[], [], [], []],
+    meldIdCounter: Number(snap.meldIdCounter) || 1,
+    decksInPlay: Number(snap.decksInPlay) || DECK_COUNT,
+    nextCardId: Number(snap.nextCardId) || 1,
+    newCardIds: Array.isArray(snap.newCardIds) ? [...snap.newCardIds] : [],
+    sortMode: snap.sortMode === 'run' || snap.sortMode === null ? snap.sortMode : 'set',
+    humanTurnNumber: Number(snap.humanTurnNumber) || 0,
+    splitRunDeclared: Boolean(snap.splitRunDeclared),
+    splitReadyOnHumanTurn: snap.splitReadyOnHumanTurn != null ? Number(snap.splitReadyOnHumanTurn) : null,
+    discardBoughtForTurn: Boolean(snap.discardBoughtForTurn),
+    humanPassedBuyCardId: snap.humanPassedBuyCardId ?? null,
+    forcedTakeDiscardForIdx: Number.isInteger(snap.forcedTakeDiscardForIdx) ? snap.forcedTakeDiscardForIdx : -1
+  };
+}
+
+export function saveGameToStorage(s = state) {
+  const snap = serializeGameState(s);
+  if (!snap) return null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(snap));
+    }
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+export function loadGameFromStorage() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+    if (!raw) return null;
+    return validateSaveSnapshot(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function clearSavedGame() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SAVE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in restricted/embedded frames
+  }
+}
+
+export function encodeSaveCode(snap) {
+  if (!snap) return '';
+  const json = JSON.stringify(snap);
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return 'LR1:' + btoa(bin);
+}
+
+export function decodeSaveCode(code) {
+  if (typeof code !== 'string') return null;
+  const trimmed = code.trim();
+  if (!trimmed.startsWith('LR1:')) return null;
+  try {
+    const bin = atob(trimmed.slice(4));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    return validateSaveSnapshot(JSON.parse(json));
+  } catch {
+    return null;
   }
 }
