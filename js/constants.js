@@ -19,3 +19,9 @@ export const RANK_LABEL = {
 export const DECK_COUNT = 2;
 export const COPIES_PER_CARD = DECK_COUNT;
 export const COPIES_PER_RANK = DECK_COUNT * SUITS.length;
+
+export const DEFAULT_SETTINGS = {
+  aiBuyDelayMs: 1700, // 600ms (Harder) .. 3500ms (Easier)
+  animPace: 1.0       // 0.6 (Brisk) .. 1.5 (Very Slow)
+};
+export const SETTINGS_STORAGE_KEY = 'liverpool_rummy_settings_v1';

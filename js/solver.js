@@ -171,11 +171,25 @@ export function findBestContract(hand, roundDef) {
   function backtrack(idx, usedNaturalIds, jokersLeft, chosen, lastSetIdx, lastRunIdx) {
     if (idx === reqs.length) {
       let leftoverDeadwood = jokersLeft * 50;
+      let naturalsLeft = 0;
       for (const c of naturalsInHand) {
-        if (!usedNaturalIds.has(c.id)) leftoverDeadwood += handPoints([c]);
+        if (!usedNaturalIds.has(c.id)) {
+          leftoverDeadwood += handPoints([c]);
+          naturalsLeft++;
+        }
       }
-      const jokersUsed = jokers.length - jokersLeft;
-      const score = leftoverDeadwood * 10 + jokersUsed * 2;
+      const cardsLeftCount = naturalsLeft + jokersLeft;
+      let jokersInSets = 0;
+      let jokersInRuns = 0;
+      for (const c of chosen) {
+        if (c.type === 'set') jokersInSets += c.jokersNeeded;
+        else jokersInRuns += c.jokersNeeded;
+      }
+
+      // Joker Etiquette: avoid burning/killing a Joker in a Set unless it wins the round immediately
+      let score = leftoverDeadwood * 10 + jokersInRuns * 45;
+      score += (cardsLeftCount > 1) ? (jokersInSets * 600) : (jokersInSets * 5);
+
       if (score < bestScore) {
         bestScore = score;
         bestChoice = [...chosen];

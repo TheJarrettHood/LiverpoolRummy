@@ -1,9 +1,20 @@
 import { SUITS, RUN_SUIT_ORDER } from './constants.js';
 import { state, drag } from './state.js';
 import { canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
-import { renderAll, renderHandOnly, renderCardHTML, showToast, openDiscardHistory } from './ui.js';
+import { getValidRect } from './animations.js';
+import { renderAll, renderHandOnly, renderCardHTML, showToast } from './ui.js';
 
 let gameActions = null;
+let hoverNewTimer = null;
+let hoverNewCardId = null;
+
+function clearHoverNewTimer() {
+  if (hoverNewTimer) {
+    clearTimeout(hoverNewTimer);
+    hoverNewTimer = null;
+  }
+  hoverNewCardId = null;
+}
 
 export function sortHandBySet() {
   const human = state.players[0];
@@ -43,30 +54,41 @@ function cardFitsStagingSlot(card, slot) {
   }
 }
 
-function handleHumanHandCardTap(cardId) {
-  if (state.turnIdx !== 0 || state.phase !== 'PLAY') return;
+function handleHumanHandCardTap(cardId, cardEl = null) {
+  if (state.phase === 'ROUND_END') return;
   const human = state.players[0];
+  if (!human) return;
   const idx = human.hand.findIndex(c => c.id === cardId);
   if (idx === -1) return;
-  const card = human.hand[idx];
 
-  // 1. If already down: auto-play onto table meld (Joker swap first, then Lay Off). Never discard!
+  // Two-tap acknowledgment: first tap on a NEW card only clears the highlight
+  if (state.newCardIds.has(cardId)) {
+    state.newCardIds.delete(cardId);
+    renderHandOnly();
+    return;
+  }
+
+  const card = human.hand[idx];
+  const fromRect = getValidRect(cardEl) || getValidRect(document.querySelector(`.hand-card-wrap[data-card-id="${cardId}"]`));
+
+  // 1. If already down: auto-play onto table meld (Joker swap first, then Lay Off) during Play phase. Never discard!
   if (human.isDown) {
+    if (state.turnIdx !== 0 || state.phase !== 'PLAY') return;
     const swapMeld = state.tableMelds.find(m => canSwapJokerInMeld(card, m) !== -1);
     if (swapMeld) {
-      gameActions.dropCardOnTableMeld(cardId, swapMeld.id);
+      gameActions.dropCardOnTableMeld(cardId, swapMeld.id, fromRect);
       return;
     }
     const layMeld = state.tableMelds.find(m => canLayOffOnMeld(card, m));
     if (layMeld) {
-      gameActions.dropCardOnTableMeld(cardId, layMeld.id);
+      gameActions.dropCardOnTableMeld(cardId, layMeld.id, fromRect);
       return;
     }
     showToast('No table play for this card — drag to Discard to end turn.');
     return;
   }
 
-  // 2. If not down yet: auto-slot into a matching Contract Staging Slot (never discard!)
+  // 2. If not down yet: auto-slot into a matching Contract Builder slot anytime (never auto-commits or discards!)
   let targetSlotIdx = -1;
 
   for (let i = 0; i < state.stagingSlots.length; i++) {
@@ -95,10 +117,7 @@ function handleHumanHandCardTap(cardId) {
   }
 
   if (targetSlotIdx !== -1) {
-    const [moved] = human.hand.splice(idx, 1);
-    state.stagingSlots[targetSlotIdx].cards.push(moved);
-    renderAll();
-    gameActions.checkAndCommitStagedContract();
+    gameActions.stageHandCardWithAnim(cardId, targetSlotIdx, fromRect);
   } else {
     showToast('No matching play slot — drag to a slot or Discard.');
   }
@@ -106,6 +125,7 @@ function handleHumanHandCardTap(cardId) {
 
 function beginDragSession(e, info) {
   if (e.button && e.button !== 0) return;
+  if (drag.active) return;
   drag.active = true;
   drag.started = false;
   drag.pointerId = e.pointerId;
@@ -119,11 +139,21 @@ function beginDragSession(e, info) {
   drag.hoverTarget = null;
 }
 
+export function sweepOrphanDragGhosts() {
+  if (!drag.active) {
+    document.querySelectorAll('.drag-ghost').forEach(el => el.remove());
+  }
+}
+
 function createDragGhost(x, y) {
+  document.querySelectorAll('.drag-ghost').forEach(el => el.remove());
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost';
   if (drag.source === 'stock' || !drag.card) {
-    ghost.innerHTML = `<div class="stock-back" style="width:56px;height:82px;font-size:12px;"><span>DRAW</span></div>`;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
+    const gw = vw >= 960 ? 78 : (vw >= 640 ? 68 : 56);
+    const gh = vw >= 960 ? 112 : (vw >= 640 ? 98 : 82);
+    ghost.innerHTML = `<div class="stock-back" style="width:${gw}px;height:${gh}px;font-size:12px;"><span>DRAW</span></div>`;
   } else {
     ghost.innerHTML = renderCardHTML(drag.card, 'hand-card');
     const inner = ghost.firstElementChild;
@@ -152,9 +182,26 @@ function updateDragHoverTargets(x, y) {
   const isPlay = state.turnIdx === 0 && state.phase === 'PLAY';
   const human = state.players[0];
 
+  if (drag.source !== 'stock' && drag.source !== 'discard' && !human.isDown && state.phase !== 'ROUND_END') {
+    const slotEls = document.querySelectorAll('#stagingSlotsContainer .staging-slot');
+    for (const el of slotEls) {
+      const r = el.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        if (drag.insertIdx !== -1) {
+          drag.insertIdx = -1;
+          renderHandOnly();
+        }
+        el.classList.add('drop-hover');
+        drag.hoverTarget = { kind: 'staging', id: Number(el.dataset.slotIdx) };
+        return;
+      }
+    }
+  }
+
   const handTray = document.getElementById('handTray');
   const hRect = handTray.getBoundingClientRect();
-  if (x >= hRect.left && x <= hRect.right && y >= hRect.top - 16 && y <= hRect.bottom + 20) {
+  const handTopThreshold = (drag.source === 'stock' || drag.source === 'discard') ? hRect.top - 16 : hRect.top;
+  if (x >= hRect.left && x <= hRect.right && y >= handTopThreshold && y <= hRect.bottom + 20) {
     handTray.classList.add('drop-hover');
     drag.hoverTarget = { kind: 'hand' };
     const newIdx = computeHandInsertIndex(x);
@@ -179,18 +226,6 @@ function updateDragHoverTargets(x, y) {
     return;
   }
 
-  if (!human.isDown) {
-    const slotEls = document.querySelectorAll('.staging-slot');
-    for (const el of slotEls) {
-      const r = el.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        el.classList.add('drop-hover');
-        drag.hoverTarget = { kind: 'staging', id: Number(el.dataset.slotIdx) };
-        return;
-      }
-    }
-  }
-
   if (human.isDown && drag.card) {
     const meldEls = document.querySelectorAll('.meld-group');
     for (const el of meldEls) {
@@ -210,6 +245,10 @@ function updateDragHoverTargets(x, y) {
 
 function onGlobalPointerMove(e) {
   if (!drag.active || e.pointerId !== drag.pointerId) return;
+  if (e.pointerType === 'mouse' && e.buttons === 0) {
+    onGlobalPointerCancel();
+    return;
+  }
   const dx = e.clientX - drag.startX;
   const dy = e.clientY - drag.startY;
 
@@ -219,6 +258,10 @@ function onGlobalPointerMove(e) {
       return;
     }
     drag.started = true;
+    clearHoverNewTimer();
+    if (drag.source === 'hand' && drag.cardId != null) {
+      state.newCardIds.delete(drag.cardId);
+    }
     createDragGhost(e.clientX, e.clientY);
     renderAll();
   }
@@ -235,30 +278,42 @@ function onGlobalPointerMove(e) {
 function onGlobalPointerUp(e) {
   if (!drag.active || e.pointerId !== drag.pointerId) return;
 
-  const wasStarted = drag.started;
-  const source = drag.source;
-  const cardId = drag.cardId;
-  const fromSlotIdx = drag.fromSlotIdx;
-  const target = drag.hoverTarget;
-  const insertIdx = drag.insertIdx;
+  let wasStarted = false;
+  let source = null;
+  let cardId = null;
+  let fromSlotIdx = -1;
+  let target = null;
+  let insertIdx = -1;
 
-  cleanupDrag();
+  try {
+    if (drag.started) {
+      updateDragHoverTargets(e.clientX, e.clientY);
+    }
+    wasStarted = drag.started;
+    source = drag.source;
+    cardId = drag.cardId;
+    fromSlotIdx = drag.fromSlotIdx;
+    target = drag.hoverTarget;
+    insertIdx = drag.insertIdx;
+  } finally {
+    cleanupDrag();
+  }
 
   if (!wasStarted) {
     if (source === 'stock') {
-      gameActions.drawStockToHuman(-1);
+      if (state.turnIdx === 0 && state.phase === 'DRAW') gameActions.drawStockToHuman(-1);
     } else if (source === 'discard') {
-      openDiscardHistory();
-    } else if (source === 'hand') {
-      handleHumanHandCardTap(cardId);
-    } else if (source === 'staging' && fromSlotIdx >= 0) {
-      const slot = state.stagingSlots[fromSlotIdx];
-      const idx = slot.cards.findIndex(c => c.id === cardId);
-      if (idx !== -1) {
-        const [c] = slot.cards.splice(idx, 1);
-        state.players[0].hand.push(c);
-        renderAll();
+      if (state.turnIdx === 0 && state.phase === 'DRAW' && state.discard.length > 0) {
+        gameActions.drawDiscardToHuman(-1);
       }
+    } else if (source === 'hand') {
+      const cardEl = document.querySelector(`.hand-card-wrap[data-card-id="${cardId}"]`);
+      handleHumanHandCardTap(cardId, cardEl);
+    } else if (source === 'staging' && fromSlotIdx >= 0 && state.phase !== 'ROUND_END') {
+      const fromRect = getValidRect(
+        document.querySelector(`.staging-card-wrap[data-slot-idx="${fromSlotIdx}"][data-card-id="${cardId}"]`)
+      ) || getValidRect(document.querySelector(`.staging-slot[data-slot-idx="${fromSlotIdx}"]`));
+      gameActions.returnStagedCardWithAnim(fromSlotIdx, cardId, fromRect);
     }
     return;
   }
@@ -297,10 +352,9 @@ function onGlobalPointerUp(e) {
         const [moved] = hand.splice(oldIdx, 1);
         state.stagingSlots[target.id].cards.push(moved);
         renderAll();
-        gameActions.checkAndCommitStagedContract();
       }
     } else if (target && target.kind === 'meld') {
-      gameActions.dropCardOnTableMeld(cardId, target.id);
+      gameActions.dropCardOnTableMeld(cardId, target.id, null);
     } else {
       renderAll();
     }
@@ -325,7 +379,6 @@ function onGlobalPointerUp(e) {
       const [moved] = fromSlot.cards.splice(sIdx, 1);
       state.stagingSlots[target.id].cards.push(moved);
       renderAll();
-      gameActions.checkAndCommitStagedContract();
     } else if (target && target.kind === 'discard') {
       gameActions.discardCardFromHuman(cardId, fromSlotIdx);
       renderAll();
@@ -342,10 +395,9 @@ function onGlobalPointerCancel() {
 }
 
 export function cleanupDrag() {
-  if (drag.ghostEl) {
-    drag.ghostEl.remove();
-    drag.ghostEl = null;
-  }
+  clearHoverNewTimer();
+  document.querySelectorAll('.drag-ghost').forEach(el => el.remove());
+  drag.ghostEl = null;
   document.querySelectorAll('.drop-hover').forEach(el => el.classList.remove('drop-hover'));
   drag.active = false;
   drag.started = false;
@@ -360,7 +412,7 @@ export function initDragEngine(actions) {
   const stockSlot = document.getElementById('stockSlot');
   const discardSlot = document.getElementById('discardSlot');
   const handContainer = document.getElementById('handContainer');
-  const meldsContainer = document.getElementById('meldsContainer');
+  const stagingContainer = document.getElementById('stagingSlotsContainer');
 
   stockSlot.addEventListener('pointerdown', e => {
     if (state.turnIdx !== 0 || state.phase !== 'DRAW') return;
@@ -368,12 +420,12 @@ export function initDragEngine(actions) {
   });
 
   discardSlot.addEventListener('pointerdown', e => {
-    const canDrawDiscard = state.turnIdx === 0 && state.phase === 'DRAW' && state.discard.length > 0;
-    const topCard = state.discard[state.discard.length - 1] || null;
+    if (state.turnIdx !== 0 || state.phase !== 'DRAW' || state.discard.length === 0) return;
+    const topCard = state.discard[state.discard.length - 1];
     beginDragSession(e, {
       source: 'discard',
-      card: canDrawDiscard ? topCard : null,
-      cardId: topCard ? topCard.id : null
+      card: topCard,
+      cardId: topCard.id
     });
   });
 
@@ -386,7 +438,41 @@ export function initDragEngine(actions) {
     beginDragSession(e, { source: 'hand', card, cardId, fromSlotIdx: -1 });
   });
 
-  meldsContainer.addEventListener('pointerdown', e => {
+  handContainer.addEventListener('pointerover', e => {
+    if (drag.started) return;
+    const wrap = e.target.closest('.hand-card-wrap');
+    if (!wrap) return;
+    const cardId = Number(wrap.dataset.cardId);
+    if (!state.newCardIds.has(cardId)) return;
+    if (hoverNewCardId === cardId && hoverNewTimer) return;
+    clearHoverNewTimer();
+    hoverNewCardId = cardId;
+    hoverNewTimer = setTimeout(() => {
+      hoverNewTimer = null;
+      hoverNewCardId = null;
+      if (state.newCardIds.delete(cardId)) {
+        const el = handContainer.querySelector(`.hand-card-wrap[data-card-id="${cardId}"]`);
+        if (el) {
+          el.classList.remove('is-new');
+          el.querySelector('.new-badge')?.remove();
+        }
+      }
+    }, 520);
+  });
+
+  handContainer.addEventListener('pointerout', e => {
+    const wrap = e.target.closest('.hand-card-wrap');
+    if (!wrap) return;
+    const related = e.relatedTarget?.closest?.('.hand-card-wrap');
+    if (related === wrap) return;
+    if (Number(wrap.dataset.cardId) === hoverNewCardId) {
+      clearHoverNewTimer();
+    }
+  });
+
+  handContainer.addEventListener('pointerleave', clearHoverNewTimer);
+
+  stagingContainer?.addEventListener('pointerdown', e => {
     const wrap = e.target.closest('.staging-card-wrap');
     if (!wrap) return;
     const slotIdx = Number(wrap.dataset.slotIdx);
@@ -400,4 +486,11 @@ export function initDragEngine(actions) {
   window.addEventListener('pointermove', onGlobalPointerMove, { passive: false });
   window.addEventListener('pointerup', onGlobalPointerUp);
   window.addEventListener('pointercancel', onGlobalPointerCancel);
+  window.addEventListener('blur', onGlobalPointerCancel);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) onGlobalPointerCancel();
+  });
+  window.addEventListener('contextmenu', () => {
+    if (drag.active) onGlobalPointerCancel();
+  });
 }

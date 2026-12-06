@@ -1,9 +1,14 @@
-import { ROUNDS, SUITS } from './constants.js';
+import { ROUNDS, SUITS, DECK_COUNT } from './constants.js';
 import {
   state,
+  settings,
+  saveSettings,
+  allocCardId,
   nextSession,
   isSessionActive,
   scheduleTimer,
+  pauseForTutorial,
+  resumeFromTutorial,
   sleep,
   recordSeenCard,
   recordPlayerPick,
@@ -13,8 +18,8 @@ import {
   cardPoints,
   handPoints,
   cardText,
+  createSingleDeck,
   createDeck,
-  shuffleInPlace,
   validateSet,
   validateRun,
   extendMeld,
@@ -23,29 +28,69 @@ import {
   canDiscardJokerFallback
 } from './rules.js';
 import { findBestContract } from './solver.js';
-import { aiShouldTakeDiscard, aiShouldBuy, aiChooseBestDiscard } from './ai.js';
-import { animateCardFlight, showOppAction, clearAnimLayer } from './animations.js';
+import { aiShouldTakeDiscard, aiBuyGain, aiShouldBuy, aiChooseBestDiscard } from './ai.js';
+import { animateCardFlight, getValidRect, showOppAction, clearAnimLayer } from './animations.js';
 import {
   renderAll,
   renderHandOnly,
-  renderCardHTML,
+  renderBuyButton,
+  syncSettingsUI,
+  renderTutorialOverlay,
+  openDiscardHistory,
   setTicker,
   showToast,
   openModal,
   closeModal,
   closeAllModals
 } from './ui.js';
-import { initDragEngine, cleanupDrag, sortHandBySet, sortHandByRun } from './drag.js';
+import { initDragEngine, cleanupDrag, sweepOrphanDragGhosts, sortHandBySet, sortHandByRun } from './drag.js';
 
-/* -------------------- DECK DRAW WITH RESHUFFLE -------------------- */
+const TUTORIAL_STEPS = [
+  {
+    target: '#roundPill',
+    title: '1. Progressive Contracts',
+    body: 'Liverpool Rummy spans <strong>7 progressive rounds</strong>, starting with 2 Sets and ending with 3 Runs. A <em>Set</em> is 3+ cards of the same rank; a <em>Run</em> is 4+ consecutive same-suit cards. Starting player rotates clockwise each round.'
+  },
+  {
+    target: '#btnFlipBegin, .piles-row',
+    title: '2. Flip to Begin & Deck Expansion',
+    body: 'Review and organize your hand first, then tap <strong>Flip to Begin</strong>. Tap or drag <strong>Stock</strong> or <strong>Discard</strong> to draw (use <strong>History</strong> under Discard to inspect). When Stock empties, a fresh 54-card deck is added—Discard is never reshuffled.'
+  },
+  {
+    target: '#btnBuyRace',
+    title: '3. Reflex Buying & DENIED! Veto',
+    body: 'When a player draws from Stock, hit the centered <strong>BUY</strong> button fast to claim the passed card (+1 penalty from Stock). You get unlimited buys, but can never buy your own discard. If an AI claims it first, <strong>BUY</strong> flashes <strong>DENIED!</strong> On your draw, <strong>🙋 WANTS TO BUY</strong> marks AIs eyeing the discard.'
+  },
+  {
+    target: '#handTray',
+    title: '4. NEW Highlights (Two-Tap)',
+    body: 'Any card entering your hand glows <strong>NEW</strong> across turns until you hover it for &gt;0.5s or tap it. On your turn, the <strong>first tap</strong> clears the NEW highlight and the <strong>second tap</strong> plays it.'
+  },
+  {
+    target: '#contractTray',
+    title: '5. Contract Builder & Lay Down',
+    body: 'Tap or drag cards into the <strong>Contract Builder</strong> above your hand across turns—cards stay there until you clear them or go down. Once every slot is valid during your Play phase, press <strong>Lay Down</strong> to confirm.'
+  },
+  {
+    target: '#discardSlot',
+    title: '6. Locked Jokers & Drag-to-Discard',
+    body: 'Jokers in a table run stay <strong>locked</strong> to their exact card—only swapping with that exact natural card frees them. Discarding a Joker is taboo (unless stuck with only Jokers). You must <strong>drag</strong> a card onto Discard to end your turn.'
+  },
+  {
+    target: '.header-actions',
+    title: '7. Settings & Scoring (Lowest Wins)',
+    body: 'Use <strong>⚙️ Settings</strong> to tune AI Buy Reaction Speed and Animation Pace. Lowest total wins: <strong>2–7 = 5 pts</strong>, <strong>8–K = 10 pts</strong>, <strong>Ace = 20 pts</strong>, <strong>Joker = 50 pts</strong>.'
+  }
+];
+
+/* -------------------- DECK DRAW WITH EXPANSION (NO DISCARD RESHUFFLE) -------------------- */
 
 function drawFromStock() {
   if (state.stock.length === 0) {
-    if (state.discard.length <= 1) return null;
-    const top = state.discard.pop();
-    state.stock = shuffleInPlace(state.discard.splice(0));
-    state.discard = [top];
-    showToast('Stock reshuffled from Discard pile!');
+    state.decksInPlay += 1;
+    const extraDeck = createSingleDeck(allocCardId);
+    state.stock.push(...extraDeck);
+    showToast('Stock empty! Added a fresh 54-card deck to Stock.');
   }
   return state.stock.pop();
 }
@@ -58,7 +103,19 @@ function startNewMatch() {
   clearAnimLayer();
   closeAllModals();
 
+  state.tutorialOpen = false;
+  state.tutorialStep = 0;
+  renderTutorialOverlay(TUTORIAL_STEPS);
+
   state.roundIdx = 0;
+  state.decksInPlay = DECK_COUNT;
+  state.nextCardId = 1;
+  state.newCardIds.clear();
+  state.animatingCardIds.clear();
+  state.aiWantBuyers = [];
+  state.buyRace = null;
+  state.buyDeniedText = '';
+
   state.players = [
     { idx: 0, name: 'You',    isHuman: true,  hand: [], isDown: false, buysUsed: 0, totalScore: 0, roundScore: 0 },
     { idx: 1, name: 'Cipher', isHuman: false, hand: [], isDown: false, buysUsed: 0, totalScore: 0, roundScore: 0 },
@@ -69,18 +126,22 @@ function startNewMatch() {
 }
 
 function startRound() {
-  const session = nextSession();
+  nextSession();
   cleanupDrag();
   clearAnimLayer();
-  document.getElementById('buySheet')?.classList.remove('open');
 
   const roundDef = ROUNDS[state.roundIdx];
-  state.stock = createDeck();
+  state.stock = createDeck(state.decksInPlay, allocCardId);
   state.discard = [];
   state.tableMelds = [];
   state.seenCards = [];
   state.playerPicked = [[], [], [], []];
   state.pendingBuy = null;
+  state.newCardIds.clear();
+  state.animatingCardIds.clear();
+  state.aiWantBuyers = [];
+  state.buyRace = null;
+  state.buyDeniedText = '';
   initStagingSlots(roundDef);
 
   for (const p of state.players) {
@@ -93,14 +154,6 @@ function startRound() {
     }
   }
 
-  let firstDiscard = state.stock.pop();
-  while (firstDiscard.isJoker) {
-    state.stock.unshift(firstDiscard);
-    firstDiscard = state.stock.pop();
-  }
-  state.discard.push(firstDiscard);
-  recordSeenCard(firstDiscard);
-
   state.players[0].hand.sort((a, b) => {
     if (a.isJoker !== b.isJoker) return a.isJoker ? 1 : -1;
     if (a.rank !== b.rank) return a.rank - b.rank;
@@ -108,13 +161,53 @@ function startRound() {
   });
 
   state.turnIdx = state.roundIdx % 4;
-  state.phase = 'DRAW';
+  state.phase = 'PRE_ROUND';
 
-  setTicker(`Round ${roundDef.num}: ${roundDef.name} — ${state.players[state.turnIdx].name}'s turn`);
+  const starter = state.players[state.turnIdx];
+  setTicker(
+    `Round ${roundDef.num}: ${roundDef.name} — ${starter.name} ${starter.idx === 0 ? 'go' : 'goes'} first. Tap "Flip to Begin"!`,
+    true
+  );
+  renderAll();
+}
+
+async function flipToBegin() {
+  if (state.phase !== 'PRE_ROUND') return;
+  const session = state.sessionId;
+  const roundDef = ROUNDS[state.roundIdx];
+  state.phase = 'ANIMATING';
   renderAll();
 
-  if (!state.players[state.turnIdx].isHuman) {
-    scheduleTimer(() => runAITurn(session), 750, session);
+  let firstDiscard = drawFromStock();
+  let guard = 0;
+  while (firstDiscard && firstDiscard.isJoker && guard < 12) {
+    state.stock.unshift(firstDiscard);
+    firstDiscard = drawFromStock();
+    guard++;
+  }
+  if (firstDiscard) {
+    firstDiscard.discardedBy = -1;
+    await animateCardFlight('stockSlot', 'discardSlot', firstDiscard, false, 460);
+    if (!isSessionActive(session)) return;
+    state.discard.push(firstDiscard);
+    recordSeenCard(firstDiscard);
+  }
+
+  state.phase = 'DRAW';
+  if (state.turnIdx === 0) {
+    refreshAIWantBuyers();
+    const top = state.discard[state.discard.length - 1];
+    if (state.aiWantBuyers.length > 0 && top) {
+      const names = state.aiWantBuyers.map(i => state.players[i].name).join(', ');
+      setTicker(`Your turn! (${names} wants ${cardText(top)} if you pass)`, true);
+    } else {
+      setTicker(`Round ${roundDef.num}: Your turn — tap or drag Stock/Discard to draw.`, true);
+    }
+    renderAll();
+  } else {
+    setTicker(`Round ${roundDef.num}: ${state.players[state.turnIdx].name}'s turn...`);
+    renderAll();
+    scheduleTimer(() => runAITurn(session), Math.round(700 * settings.animPace), session);
   }
 }
 
@@ -140,10 +233,48 @@ function returnAllStagedCardsToHand() {
   return returned;
 }
 
-/* -------------------- BUYING MECHANIC (UNLIMITED) -------------------- */
+/* -------------------- AI BUY SIGNALING & REFLEX BUYING RACE -------------------- */
 
-function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.sessionId) {
+function refreshAIWantBuyers() {
+  const topDiscard = state.discard[state.discard.length - 1];
+  if (!topDiscard || state.turnIdx !== 0 || state.phase !== 'DRAW') {
+    state.aiWantBuyers = [];
+    return;
+  }
+  const wanters = [];
+  for (let idx = 1; idx < state.players.length; idx++) {
+    const ai = state.players[idx];
+    if (!ai.isDown && topDiscard.discardedBy !== idx && aiShouldBuy(ai, topDiscard, state)) {
+      wanters.push(idx);
+    }
+  }
+  state.aiWantBuyers = wanters;
+}
+
+function flashBuyDenied(aiIdx, card, session) {
+  const ai = state.players[aiIdx];
+  if (state.buyDeniedTimerId) {
+    clearTimeout(state.buyDeniedTimerId);
+    state.buyDeniedTimerId = null;
+  }
+  state.buyDeniedText = 'DENIED!';
+  renderBuyButton();
+  showOppAction(aiIdx, 'CLAIMED! DENIED', 'buy');
+  setTicker(`${ai.name} claimed ${cardText(card)} — BUY DENIED!`, true);
+  showToast(`${ai.name} vetoed your buy!`, true);
+
+  state.buyDeniedTimerId = scheduleTimer(() => {
+    state.buyDeniedTimerId = null;
+    if (!isSessionActive(session)) return;
+    state.buyDeniedText = '';
+    renderBuyButton();
+  }, 2500, session);
+}
+
+async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.sessionId) {
   if (!isSessionActive(session)) return;
+  state.aiWantBuyers = [];
+
   if (!passedCard || state.discard.length === 0) {
     finishDrawAndProceed(activePlayerIdx, session);
     return;
@@ -153,7 +284,9 @@ function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.sessio
   for (let offset = 1; offset <= 3; offset++) {
     const idx = (activePlayerIdx + offset) % 4;
     const p = state.players[idx];
-    if (!p.isDown) queue.push(idx);
+    if (!p.isDown && passedCard.discardedBy !== idx) {
+      queue.push(idx);
+    }
   }
 
   if (queue.length === 0) {
@@ -161,58 +294,96 @@ function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.sessio
     return;
   }
 
-  state.phase = 'BUYING';
-  state.pendingBuy = { passedCard, queue, activePlayerIdx, session };
-  processNextBuyer();
-}
+  const humanPos = queue.indexOf(0);
+  const humanEligible = humanPos !== -1;
+  const interestedAIs = [];
+  for (let pos = 0; pos < queue.length; pos++) {
+    const idx = queue[pos];
+    if (idx === 0) continue;
+    const ai = state.players[idx];
+    if (aiShouldBuy(ai, passedCard, state)) {
+      interestedAIs.push({
+        idx,
+        gain: aiBuyGain(ai, passedCard, state),
+        aheadOfHuman: humanEligible && pos < humanPos
+      });
+    }
+  }
 
-function processNextBuyer() {
-  if (!state.pendingBuy || !isSessionActive(state.pendingBuy.session)) return;
-
-  if (state.pendingBuy.queue.length === 0) {
-    const { activePlayerIdx, session } = state.pendingBuy;
-    state.pendingBuy = null;
+  if (!humanEligible) {
+    if (interestedAIs.length > 0) {
+      state.phase = 'BUYING';
+      renderAll();
+      await sleep(Math.round(520 * settings.animPace));
+      if (!isSessionActive(session)) return;
+      await executeBuy(interestedAIs[0].idx, session);
+      if (!isSessionActive(session)) return;
+    }
     finishDrawAndProceed(activePlayerIdx, session);
     return;
   }
 
-  const { passedCard: card, activePlayerIdx, session } = state.pendingBuy;
-  const buyerIdx = state.pendingBuy.queue.shift();
-  const buyer = state.players[buyerIdx];
+  state.phase = 'BUYING';
+  const durationMs = interestedAIs.length > 0
+    ? settings.aiBuyDelayMs
+    : Math.max(2400, settings.aiBuyDelayMs + 700);
 
-  if (buyer.isHuman) {
-    document.getElementById('buySheetRemaining').textContent = `Unlimited • Bought: ${buyer.buysUsed}`;
-    document.getElementById('buyPromptText').textContent = `${state.players[activePlayerIdx].name} passed ${cardText(card)}.`;
-    document.getElementById('buyCardPreview').innerHTML = renderCardHTML(card, 'md');
-    document.getElementById('buySheet').classList.add('open');
-  } else {
-    if (aiShouldBuy(buyer, card, state)) {
-      state.pendingBuy = null;
-      executeBuy(buyerIdx, session).then(() => {
-        if (!isSessionActive(session)) return;
-        scheduleTimer(() => finishDrawAndProceed(activePlayerIdx, session), 450, session);
-      });
-    } else {
-      processNextBuyer();
+  const race = {
+    passedCard,
+    activePlayerIdx,
+    session,
+    durationMs,
+    deadline: Date.now() + durationMs,
+    interestedAIs,
+    humanEligible: true,
+    resolved: false,
+    timerId: null
+  };
+  state.buyRace = race;
+
+  setTicker(`${state.players[activePlayerIdx].name} passed ${cardText(passedCard)} — tap BUY fast!`, true);
+  renderAll();
+
+  race.timerId = scheduleTimer(async () => {
+    if (!isSessionActive(session) || race.resolved) return;
+    race.resolved = true;
+    state.buyRace = null;
+    if (race.interestedAIs.length > 0) {
+      await executeBuy(race.interestedAIs[0].idx, session);
+      if (!isSessionActive(session)) return;
     }
-  }
+    finishDrawAndProceed(activePlayerIdx, session);
+  }, durationMs, session);
 }
 
-function resolveHumanBuy(accepted) {
-  document.getElementById('buySheet').classList.remove('open');
-  if (!state.pendingBuy) return;
-  const { activePlayerIdx, session } = state.pendingBuy;
-  if (!isSessionActive(session)) return;
-
-  if (accepted) {
-    state.pendingBuy = null;
-    executeBuy(0, session).then(() => {
-      if (!isSessionActive(session)) return;
-      finishDrawAndProceed(activePlayerIdx, session);
-    });
-  } else {
-    processNextBuyer();
+async function handleHumanBuyClick() {
+  const topDiscard = state.discard[state.discard.length - 1];
+  if ((!state.buyRace || state.buyRace.resolved) && topDiscard && topDiscard.discardedBy === 0) {
+    showToast("You can't buy a card you discarded!", true);
+    return;
   }
+  const race = state.buyRace;
+  if (!race || race.resolved || !isSessionActive(race.session)) return;
+
+  race.resolved = true;
+  if (race.timerId) {
+    clearTimeout(race.timerId);
+    race.timerId = null;
+  }
+  state.buyRace = null;
+
+  const vetoAI = race.interestedAIs.find(entry => entry.aheadOfHuman || entry.gain >= 52);
+  if (vetoAI) {
+    flashBuyDenied(vetoAI.idx, race.passedCard, race.session);
+    await executeBuy(vetoAI.idx, race.session);
+    if (!isSessionActive(race.session)) return;
+    finishDrawAndProceed(race.activePlayerIdx, race.session);
+    return;
+  }
+
+  await executeBuy(0, race.session);
+  if (!isSessionActive(race.session)) return;
+  finishDrawAndProceed(race.activePlayerIdx, race.session);
 }
 
 async function executeBuy(buyerIdx, session) {
@@ -225,21 +396,46 @@ async function executeBuy(buyerIdx, session) {
   if (!buyer.isHuman) {
     showOppAction(buyerIdx, `BOUGHT ${cardText(boughtCard)}!`, 'buy');
     setTicker(`${buyer.name} bought ${cardText(boughtCard)} (+1 penalty)`, true);
-    await Promise.all([
-      animateCardFlight('discardSlot', buyerIdx, boughtCard, false, 480),
-      sleep(140).then(() => isSessionActive(session) ? animateCardFlight('stockSlot', buyerIdx, null, true, 480) : null)
-    ]);
+    renderAll();
+    await animateCardFlight('discardSlot', buyerIdx, boughtCard, false, 880, { isAI: true });
+    if (!isSessionActive(session)) return;
+    if (penaltyCard) {
+      await animateCardFlight('stockSlot', buyerIdx, null, true, 820, { isAI: true });
+      if (!isSessionActive(session)) return;
+    }
+    buyer.hand.push(boughtCard);
+    if (penaltyCard) buyer.hand.push(penaltyCard);
   } else {
-    await Promise.all([
-      animateCardFlight('discardSlot', 0, boughtCard, false, 400),
-      sleep(120).then(() => isSessionActive(session) ? animateCardFlight('stockSlot', 0, null, true, 400) : null)
-    ]);
+    buyer.hand.push(boughtCard);
+    state.newCardIds.add(boughtCard.id);
+    state.animatingCardIds.add(boughtCard.id);
+    renderAll();
+
+    try {
+      const toEl = document.querySelector(`.hand-card-wrap[data-card-id="${boughtCard.id}"]`) || document.getElementById('handContainer');
+      await animateCardFlight('discardSlot', toEl, boughtCard, false, 380);
+    } finally {
+      state.animatingCardIds.delete(boughtCard.id);
+    }
+    if (!isSessionActive(session)) return;
+    renderAll();
+
+    if (penaltyCard) {
+      buyer.hand.push(penaltyCard);
+      state.newCardIds.add(penaltyCard.id);
+      state.animatingCardIds.add(penaltyCard.id);
+      renderAll();
+
+      try {
+        const penEl = document.querySelector(`.hand-card-wrap[data-card-id="${penaltyCard.id}"]`) || document.getElementById('handContainer');
+        await animateCardFlight('stockSlot', penEl, null, true, 360);
+      } finally {
+        state.animatingCardIds.delete(penaltyCard.id);
+      }
+      if (!isSessionActive(session)) return;
+    }
   }
 
-  if (!isSessionActive(session)) return;
-
-  buyer.hand.push(boughtCard);
-  if (penaltyCard) buyer.hand.push(penaltyCard);
   buyer.buysUsed++;
   recordPlayerPick(buyerIdx, boughtCard);
 
@@ -257,28 +453,39 @@ function finishDrawAndProceed(activeIdx, session = state.sessionId) {
   if (activeIdx === 0) {
     setTicker('Your turn: Tap cards to play, or drag to Discard to end turn.');
   } else {
-    scheduleTimer(() => runAIPlayPhase(activeIdx, session), 650, session);
+    scheduleTimer(() => runAIPlayPhase(activeIdx, session), Math.round(700 * settings.animPace), session);
   }
 }
 
-/* -------------------- HUMAN ACTIONS -------------------- */
+/* -------------------- HUMAN ACTIONS & COORDINATE-ACCURATE ANIMATIONS -------------------- */
 
 async function drawStockToHuman(insertIdx = -1) {
   if (state.turnIdx !== 0 || state.phase !== 'DRAW') return;
   const session = state.sessionId;
   state.phase = 'ANIMATING';
+  state.aiWantBuyers = [];
+
   const passedCard = state.discard[state.discard.length - 1];
   const drawn = drawFromStock();
-
-  await animateCardFlight('stockSlot', 0, null, true, 320);
-  if (!isSessionActive(session)) return;
 
   if (drawn) {
     const hand = state.players[0].hand;
     if (insertIdx >= 0 && insertIdx <= hand.length) hand.splice(insertIdx, 0, drawn);
     else hand.push(drawn);
+    state.newCardIds.add(drawn.id);
+    state.animatingCardIds.add(drawn.id);
+    renderAll();
+
+    try {
+      const toEl = document.querySelector(`.hand-card-wrap[data-card-id="${drawn.id}"]`) || document.getElementById('handContainer');
+      await animateCardFlight('stockSlot', toEl, null, true, 340);
+    } finally {
+      state.animatingCardIds.delete(drawn.id);
+    }
+    if (!isSessionActive(session)) return;
     showToast(`Drew ${cardText(drawn)} from Stock`);
   }
+
   renderAll();
   triggerBuyingWindow(0, passedCard, session);
 }
@@ -287,19 +494,84 @@ async function drawDiscardToHuman(insertIdx = -1) {
   if (state.turnIdx !== 0 || state.phase !== 'DRAW' || state.discard.length === 0) return;
   const session = state.sessionId;
   state.phase = 'ANIMATING';
+  state.aiWantBuyers = [];
+
+  const discRect = getValidRect('discardSlot');
   const card = state.discard.pop();
-  renderAll();
-
-  await animateCardFlight('discardSlot', 0, card, false, 320);
-  if (!isSessionActive(session)) return;
-
   const hand = state.players[0].hand;
   if (insertIdx >= 0 && insertIdx <= hand.length) hand.splice(insertIdx, 0, card);
   else hand.push(card);
+
+  state.newCardIds.add(card.id);
+  state.animatingCardIds.add(card.id);
+  renderAll();
+
+  try {
+    const toEl = document.querySelector(`.hand-card-wrap[data-card-id="${card.id}"]`) || document.getElementById('handContainer');
+    await animateCardFlight(discRect || 'discardSlot', toEl, card, false, 340);
+  } finally {
+    state.animatingCardIds.delete(card.id);
+  }
+  if (!isSessionActive(session)) return;
+
   recordPlayerPick(0, card);
   state.phase = 'PLAY';
   setTicker(`You took ${cardText(card)} from Discard. Tap to play or drag to Discard.`);
   renderAll();
+}
+
+async function stageHandCardWithAnim(cardId, slotIdx, fromRect = null) {
+  const human = state.players[0];
+  const slot = state.stagingSlots[slotIdx];
+  if (!human || human.isDown || !slot || state.phase === 'ROUND_END') return;
+  const idx = human.hand.findIndex(c => c.id === cardId);
+  if (idx === -1) return;
+
+  const session = state.sessionId;
+  const startRect = fromRect
+    || getValidRect(document.querySelector(`.hand-card-wrap[data-card-id="${cardId}"]`))
+    || getValidRect('handContainer');
+
+  const [moved] = human.hand.splice(idx, 1);
+  state.newCardIds.delete(cardId);
+  slot.cards.push(moved);
+  state.animatingCardIds.add(cardId);
+  renderAll();
+
+  try {
+    const toEl = document.querySelector(`.staging-card-wrap[data-slot-idx="${slotIdx}"][data-card-id="${cardId}"]`)
+      || document.querySelector(`.staging-slot[data-slot-idx="${slotIdx}"]`);
+    await animateCardFlight(startRect, toEl, moved, false, 340);
+  } finally {
+    state.animatingCardIds.delete(cardId);
+    if (isSessionActive(session)) renderAll();
+  }
+}
+
+async function returnStagedCardWithAnim(slotIdx, cardId, fromRect = null) {
+  const human = state.players[0];
+  const slot = state.stagingSlots[slotIdx];
+  if (!human || !slot || state.phase === 'ROUND_END') return;
+  const idx = slot.cards.findIndex(c => c.id === cardId);
+  if (idx === -1) return;
+
+  const session = state.sessionId;
+  const startRect = fromRect
+    || getValidRect(document.querySelector(`.staging-card-wrap[data-slot-idx="${slotIdx}"][data-card-id="${cardId}"]`))
+    || getValidRect(document.querySelector(`.staging-slot[data-slot-idx="${slotIdx}"]`));
+
+  const [moved] = slot.cards.splice(idx, 1);
+  human.hand.push(moved);
+  state.animatingCardIds.add(cardId);
+  renderAll();
+
+  try {
+    const toEl = document.querySelector(`.hand-card-wrap[data-card-id="${cardId}"]`) || document.getElementById('handContainer');
+    await animateCardFlight(startRect, toEl, moved, false, 340);
+  } finally {
+    state.animatingCardIds.delete(cardId);
+    if (isSessionActive(session)) renderAll();
+  }
 }
 
 function bounceJokerDiscard(msg = 'Taboo! Jokers cannot be discarded in Liverpool Rummy.') {
@@ -355,16 +627,17 @@ function discardCardFromHuman(cardId, fromSlotIdx = -1) {
     human.hand.splice(idx, 1);
   }
 
-  if (returnAllStagedCardsToHand()) {
-    showToast('Returned incomplete staged cards to hand.');
-  } else if (usedJokerFallback) {
+  state.newCardIds.delete(cardId);
+  if (usedJokerFallback) {
     showToast('Last-card exception: discarded Joker (no other legal play).');
   }
 
+  card.discardedBy = 0;
   state.discard.push(card);
   recordSeenCard(card);
 
-  if (human.hand.length === 0) {
+  const remainingTotal = human.hand.length + state.stagingSlots.reduce((sum, s) => sum + s.cards.length, 0);
+  if (remainingTotal === 0) {
     endRound(0);
     return;
   }
@@ -372,18 +645,32 @@ function discardCardFromHuman(cardId, fromSlotIdx = -1) {
   advanceTurn();
 }
 
-/* -------------------- CONTRACT STAGING & AUTO-LOCK -------------------- */
+/* -------------------- CONTRACT STAGING & MANUAL CONFIRM -------------------- */
 
-function checkAndCommitStagedContract() {
+async function commitStagedContract() {
   const human = state.players[0];
-  if (human.isDown || state.turnIdx !== 0 || state.phase !== 'PLAY') return;
+  if (!human || human.isDown) return;
+
+  if (state.turnIdx !== 0 || state.phase !== 'PLAY') {
+    showToast('You can lay down during your Play phase after drawing.', true);
+    return;
+  }
 
   const validated = [];
   for (const slot of state.stagingSlots) {
     const v = slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards);
-    if (!v) return;
+    if (!v) {
+      showToast('Complete all required sets and runs before laying down.', true);
+      return;
+    }
     validated.push(v);
   }
+
+  const session = state.sessionId;
+  const slotRects = state.stagingSlots.map((_, idx) =>
+    getValidRect(document.querySelector(`.staging-slot[data-slot-idx="${idx}"]`))
+  );
+  const sampleCards = validated.map(v => v.cards[0]);
 
   for (const slot of state.stagingSlots) slot.cards = [];
   for (const m of validated) {
@@ -398,9 +685,19 @@ function checkAndCommitStagedContract() {
   }
   human.isDown = true;
   clearPlayerPicks(0);
-  showToast(`Contract Locked! You laid down ${ROUNDS[state.roundIdx].name}!`);
+  showToast(`Contract Laid Down! ${ROUNDS[state.roundIdx].name}!`);
   setTicker(`You laid down ${ROUNDS[state.roundIdx].name}!`, true);
   renderAll();
+
+  const meldsRect = getValidRect('meldsContainer');
+  if (meldsRect) {
+    await Promise.all(
+      slotRects.map((sr, i) =>
+        sr ? animateCardFlight(sr, meldsRect, sampleCards[i], false, 380) : Promise.resolve()
+      )
+    );
+    if (!isSessionActive(session)) return;
+  }
 
   if (human.hand.length === 0) {
     endRound(0);
@@ -435,7 +732,7 @@ function applyContract(playerIdx, melds) {
 
 /* -------------------- LAYING OFF & JOKER SWAPPING -------------------- */
 
-async function dropCardOnTableMeld(cardId, meldId) {
+async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
   if (state.turnIdx !== 0 || state.phase !== 'PLAY' || !state.players[0].isDown) return;
   const session = state.sessionId;
   const human = state.players[0];
@@ -445,18 +742,33 @@ async function dropCardOnTableMeld(cardId, meldId) {
   const meld = state.tableMelds.find(m => m.id === meldId);
   if (!meld) return;
 
+  const meldRect = getValidRect(document.querySelector(`.meld-group[data-meld-id="${meldId}"]`)) || getValidRect('meldsContainer');
+
   const swapSlotIdx = canSwapJokerInMeld(card, meld);
   if (swapSlotIdx !== -1) {
     const claimedJoker = meld.slots[swapSlotIdx].card;
     meld.slots[swapSlotIdx].card = card;
     meld.cards = meld.slots.map(s => s.card);
     human.hand.splice(cIdx, 1, claimedJoker);
+    state.newCardIds.delete(cardId);
+    state.newCardIds.add(claimedJoker.id);
+    state.animatingCardIds.add(claimedJoker.id);
     recordSeenCard(card);
     showToast(`Swapped ${cardText(card)} for a Joker!`);
     setTicker(`You swapped ${cardText(card)} and claimed a Joker!`, true);
     renderAll();
-    await animateCardFlight('meldsContainer', 0, claimedJoker, false, 380);
-    if (!isSessionActive(session)) return;
+
+    try {
+      if (fromRect && meldRect) {
+        await animateCardFlight(fromRect, meldRect, card, false, 320);
+        if (!isSessionActive(session)) return;
+      }
+      const handTarget = document.querySelector(`.hand-card-wrap[data-card-id="${claimedJoker.id}"]`) || document.getElementById('handContainer');
+      await animateCardFlight(meldRect || 'meldsContainer', handTarget, claimedJoker, false, 380);
+    } finally {
+      state.animatingCardIds.delete(claimedJoker.id);
+      if (isSessionActive(session)) renderAll();
+    }
     return;
   }
 
@@ -465,9 +777,15 @@ async function dropCardOnTableMeld(cardId, meldId) {
     meld.cards = updated.cards;
     meld.slots = updated.slots || null;
     human.hand.splice(cIdx, 1);
+    state.newCardIds.delete(cardId);
     recordSeenCard(card);
     setTicker(`You laid off ${cardText(card)}.`);
     renderAll();
+
+    if (fromRect && meldRect) {
+      await animateCardFlight(fromRect, meldRect, card, false, 340);
+      if (!isSessionActive(session)) return;
+    }
     if (human.hand.length === 0) endRound(0);
   }
 }
@@ -480,32 +798,34 @@ async function runAITurn(session = state.sessionId) {
   const ai = state.players[idx];
   if (!ai || ai.isHuman) return;
 
+  const pace = settings.animPace || 1;
   const topDiscard = state.discard[state.discard.length - 1];
+
   if (topDiscard && aiShouldTakeDiscard(ai, topDiscard, state)) {
     const taken = state.discard.pop();
     setTicker(`${ai.name} takes ${cardText(taken)} from Discard...`);
     renderAll();
     showOppAction(idx, `Took ${cardText(taken)}`, 'buy');
-    await animateCardFlight('discardSlot', idx, taken, false, 480);
+    await animateCardFlight('discardSlot', idx, taken, false, 900, { isAI: true });
     if (!isSessionActive(session)) return;
 
     ai.hand.push(taken);
     recordPlayerPick(idx, taken);
     state.phase = 'PLAY';
     renderAll();
-    await sleep(450);
+    await sleep(Math.round(650 * pace));
     if (!isSessionActive(session)) return;
     runAIPlayPhase(idx, session);
   } else {
     setTicker(`${ai.name} draws from Stock...`);
     showOppAction(idx, 'Drew Stock');
-    await animateCardFlight('stockSlot', idx, null, true, 460);
+    await animateCardFlight('stockSlot', idx, null, true, 860, { isAI: true });
     if (!isSessionActive(session)) return;
 
     const drawn = drawFromStock();
     if (drawn) ai.hand.push(drawn);
     renderAll();
-    await sleep(350);
+    await sleep(Math.round(520 * pace));
     if (!isSessionActive(session)) return;
     triggerBuyingWindow(idx, topDiscard, session);
   }
@@ -515,6 +835,7 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
   if (!isSessionActive(session) || state.phase === 'ROUND_END') return;
   const ai = state.players[idx];
   const roundDef = ROUNDS[state.roundIdx];
+  const pace = settings.animPace || 1;
 
   if (!ai.isDown) {
     const contract = findBestContract(ai.hand, roundDef);
@@ -523,13 +844,15 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
       setTicker(`${ai.name} lays down ${roundDef.name}!`, true);
       const sampleCards = contract.slice(0, 2).map(m => m.cards[0]);
       await Promise.all(sampleCards.map((c, i) =>
-        sleep(i * 110).then(() => isSessionActive(session) ? animateCardFlight(idx, 'meldsContainer', c, false, 480) : null)
+        sleep(Math.round(i * 180 * pace)).then(() =>
+          isSessionActive(session) ? animateCardFlight(idx, 'meldsContainer', c, false, 900, { isAI: true }) : null
+        )
       ));
       if (!isSessionActive(session)) return;
 
       applyContract(idx, contract);
       if (state.phase === 'ROUND_END') return;
-      await sleep(550);
+      await sleep(Math.round(700 * pace));
       if (!isSessionActive(session)) return;
     }
   }
@@ -547,12 +870,12 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
         if (meld) {
           const sIdx = canSwapJokerInMeld(c, meld);
           const joker = meld.slots[sIdx].card;
+          const meldTarget = getValidRect(document.querySelector(`.meld-group[data-meld-id="${meld.id}"]`)) || 'meldsContainer';
           showOppAction(idx, 'Swapped Joker!', 'buy');
           setTicker(`${ai.name} swaps ${cardText(c)} for a Joker!`, true);
-          await Promise.all([
-            animateCardFlight(idx, 'meldsContainer', c, false, 460),
-            sleep(140).then(() => isSessionActive(session) ? animateCardFlight('meldsContainer', idx, joker, false, 460) : null)
-          ]);
+          await animateCardFlight(idx, meldTarget, c, false, 840, { isAI: true });
+          if (!isSessionActive(session)) return;
+          await animateCardFlight(meldTarget, idx, joker, false, 840, { isAI: true });
           if (!isSessionActive(session)) return;
 
           meld.slots[sIdx].card = c;
@@ -560,7 +883,7 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
           ai.hand.splice(i, 1, joker);
           recordSeenCard(c);
           renderAll();
-          await sleep(420);
+          await sleep(Math.round(520 * pace));
           if (!isSessionActive(session)) return;
           progressed = true;
           break;
@@ -568,14 +891,27 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
       }
       if (progressed) continue;
 
-      // 2. Layoffs (highest point value first)
-      const sorted = [...ai.hand].sort((a, b) => cardPoints(b) - cardPoints(a));
+      // 2. Layoffs (protect Jokers: prefer Runs over Sets; only play Joker on Set to win/avoid strand)
+      const sorted = [...ai.hand].sort((a, b) => {
+        if (a.isJoker !== b.isJoker) return a.isJoker ? -1 : 1;
+        return cardPoints(b) - cardPoints(a);
+      });
       for (const c of sorted) {
-        const meld = state.tableMelds.find(m => canLayOffOnMeld(c, m));
+        let meld = null;
+        if (c.isJoker) {
+          meld = state.tableMelds.find(m => m.type === 'run' && canLayOffOnMeld(c, m));
+          if (!meld && (ai.hand.length <= 2 || ai.hand.every(x => x.isJoker))) {
+            meld = state.tableMelds.find(m => canLayOffOnMeld(c, m));
+          }
+        } else {
+          meld = state.tableMelds.find(m => canLayOffOnMeld(c, m));
+        }
+
         if (meld) {
+          const meldTarget = getValidRect(document.querySelector(`.meld-group[data-meld-id="${meld.id}"]`)) || 'meldsContainer';
           showOppAction(idx, `Laid off ${cardText(c)}`, 'meld');
           setTicker(`${ai.name} lays off ${cardText(c)}.`);
-          await animateCardFlight(idx, 'meldsContainer', c, false, 460);
+          await animateCardFlight(idx, meldTarget, c, false, 820, { isAI: true });
           if (!isSessionActive(session)) return;
 
           const updated = extendMeld(meld, c);
@@ -585,7 +921,7 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
             ai.hand = ai.hand.filter(x => x.id !== c.id);
             recordSeenCard(c);
             renderAll();
-            await sleep(420);
+            await sleep(Math.round(520 * pace));
             if (!isSessionActive(session)) return;
             progressed = true;
             break;
@@ -606,9 +942,10 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
     ai.hand = ai.hand.filter(c => c.id !== disc.id);
     renderAll();
     showOppAction(idx, `Discarded ${cardText(disc)}`, 'discard');
-    await animateCardFlight(idx, 'discardSlot', disc, false, 460);
+    await animateCardFlight(idx, 'discardSlot', disc, false, 860, { isAI: true });
     if (!isSessionActive(session)) return;
 
+    disc.discardedBy = idx;
     state.discard.push(disc);
     recordSeenCard(disc);
     renderAll();
@@ -616,7 +953,7 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
       endRound(idx);
       return;
     }
-    await sleep(320);
+    await sleep(Math.round(450 * pace));
     if (!isSessionActive(session)) return;
   }
 
@@ -625,21 +962,58 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
 
 function advanceTurn(session = state.sessionId) {
   if (!isSessionActive(session)) return;
+  sweepOrphanDragGhosts();
   state.turnIdx = (state.turnIdx + 1) % 4;
   state.phase = 'DRAW';
-  renderAll();
 
   if (state.turnIdx === 0) {
-    setTicker('Your turn! Drag Stock or Discard into your hand.', true);
+    refreshAIWantBuyers();
+    const top = state.discard[state.discard.length - 1];
+    if (state.aiWantBuyers.length > 0 && top) {
+      const names = state.aiWantBuyers.map(i => state.players[i].name).join(', ');
+      setTicker(`Your turn! (${names} wants ${cardText(top)} if you pass)`, true);
+    } else {
+      setTicker('Your turn! Tap or drag Stock or Discard to draw.', true);
+    }
+    renderAll();
   } else {
-    scheduleTimer(() => runAITurn(session), 750, session);
+    state.aiWantBuyers = [];
+    renderAll();
+    scheduleTimer(() => runAITurn(session), Math.round(780 * settings.animPace), session);
   }
+}
+
+/* -------------------- TUTORIAL CONTROLLER -------------------- */
+
+function openTutorial() {
+  pauseForTutorial();
+  state.tutorialStep = 0;
+  renderTutorialOverlay(TUTORIAL_STEPS);
+}
+
+function closeTutorial() {
+  resumeFromTutorial();
+  renderTutorialOverlay(TUTORIAL_STEPS);
+}
+
+function stepTutorial(delta) {
+  const next = state.tutorialStep + delta;
+  if (next >= TUTORIAL_STEPS.length) {
+    closeTutorial();
+    return;
+  }
+  state.tutorialStep = Math.max(0, next);
+  renderTutorialOverlay(TUTORIAL_STEPS);
 }
 
 /* -------------------- ROUND END & SCORING -------------------- */
 
 function endRound(winnerIdx) {
   state.phase = 'ROUND_END';
+  state.aiWantBuyers = [];
+  state.buyRace = null;
+  state.buyDeniedText = '';
+  returnAllStagedCardsToHand();
   const winner = state.players[winnerIdx];
   const roundDef = ROUNDS[state.roundIdx];
 
@@ -695,29 +1069,52 @@ function nextRound() {
 
 function bindUIEvents() {
   document.querySelectorAll('[data-open-modal]').forEach(btn => {
-    btn.addEventListener('click', () => openModal(btn.dataset.openModal));
+    btn.addEventListener('click', () => {
+      if (btn.dataset.openModal === 'settingsModal') syncSettingsUI();
+      openModal(btn.dataset.openModal);
+    });
   });
   document.querySelectorAll('[data-close-modal]').forEach(btn => {
     btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
   });
 
+  document.getElementById('btnDiscardHistory')?.addEventListener('click', openDiscardHistory);
+  document.getElementById('btnFlipBegin')?.addEventListener('click', flipToBegin);
+  document.getElementById('btnLayDown')?.addEventListener('click', commitStagedContract);
+  document.getElementById('btnBuyRace')?.addEventListener('click', handleHumanBuyClick);
   document.getElementById('btnSortSet')?.addEventListener('click', sortHandBySet);
   document.getElementById('btnSortRun')?.addEventListener('click', sortHandByRun);
-  document.getElementById('btnBuyPass')?.addEventListener('click', () => resolveHumanBuy(false));
-  document.getElementById('btnBuyAccept')?.addEventListener('click', () => resolveHumanBuy(true));
   document.getElementById('btnNextRound')?.addEventListener('click', nextRound);
   document.getElementById('btnResetMatch')?.addEventListener('click', startNewMatch);
+
+  document.getElementById('btnTutorial')?.addEventListener('click', openTutorial);
+  document.getElementById('btnTutorialPrev')?.addEventListener('click', () => stepTutorial(-1));
+  document.getElementById('btnTutorialNext')?.addEventListener('click', () => stepTutorial(1));
+  document.getElementById('btnTutorialClose')?.addEventListener('click', closeTutorial);
+
+  document.getElementById('sliderBuySpeed')?.addEventListener('input', e => {
+    settings.aiBuyDelayMs = Number(e.target.value);
+    saveSettings();
+    syncSettingsUI();
+  });
+  document.getElementById('sliderAnimPace')?.addEventListener('input', e => {
+    settings.animPace = Number(e.target.value);
+    saveSettings();
+    syncSettingsUI();
+  });
 
   window.addEventListener('resize', renderHandOnly);
 }
 
 function boot() {
+  syncSettingsUI();
   bindUIEvents();
   initDragEngine({
     drawStockToHuman,
     drawDiscardToHuman,
+    stageHandCardWithAnim,
+    returnStagedCardWithAnim,
     discardCardFromHuman,
-    checkAndCommitStagedContract,
     dropCardOnTableMeld
   });
   startNewMatch();

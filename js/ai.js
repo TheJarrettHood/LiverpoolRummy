@@ -1,4 +1,4 @@
-import { ROUNDS, SUITS, COPIES_PER_CARD, COPIES_PER_RANK } from './constants.js';
+import { ROUNDS, SUITS, DECK_COUNT } from './constants.js';
 import { cardPoints, handPoints, canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
 import { findBestContract } from './solver.js';
 import { state } from './state.js';
@@ -7,7 +7,7 @@ import { state } from './state.js';
  * Counts visible cards (seenCards + the evaluating player's own hand, deduplicated by id)
  * so the AI can estimate how many live copies remain unseen in stock or opponents' hands.
  */
-export function buildKnownCardCounts(seenCards = [], hand = []) {
+export function buildKnownCardCounts(seenCards = [], hand = [], decksInPlay = state.decksInPlay || DECK_COUNT) {
   const unique = new Map();
   for (const c of seenCards) {
     if (c && !c.isJoker) unique.set(c.id, c);
@@ -18,6 +18,8 @@ export function buildKnownCardCounts(seenCards = [], hand = []) {
 
   const byRank = {};
   const bySuitRank = {};
+  const copiesPerCard = decksInPlay;
+  const copiesPerRank = decksInPlay * SUITS.length;
 
   for (const c of unique.values()) {
     byRank[c.rank] = (byRank[c.rank] || 0) + 1;
@@ -26,20 +28,26 @@ export function buildKnownCardCounts(seenCards = [], hand = []) {
   }
 
   return {
+    copiesPerRank,
     liveCopiesOfRank(rank) {
-      return Math.max(0, COPIES_PER_RANK - (byRank[rank] || 0));
+      return Math.max(0, copiesPerRank - (byRank[rank] || 0));
     },
     liveCopiesOfCard(suit, rank) {
       const normRank = rank === 14 ? 1 : rank;
-      return Math.max(0, COPIES_PER_CARD - (bySuitRank[`${suit}:${normRank}`] || 0));
+      return Math.max(0, copiesPerCard - (bySuitRank[`${suit}:${normRank}`] || 0));
     }
   };
 }
 
-export function evaluateHandQuality(hand, roundDef, seenCards = state.seenCards) {
+export function evaluateHandQuality(
+  hand,
+  roundDef,
+  seenCards = state.seenCards,
+  decksInPlay = state.decksInPlay || DECK_COUNT
+) {
   if (findBestContract(hand, roundDef)) return 10000 - handPoints(hand);
 
-  const counts = buildKnownCardCounts(seenCards, hand);
+  const counts = buildKnownCardCounts(seenCards, hand, decksInPlay);
   let score = -handPoints(hand) * 0.4;
   const jokers = hand.filter(c => c.isJoker).length;
   score += jokers * 55;
@@ -56,7 +64,6 @@ export function evaluateHandQuality(hand, roundDef, seenCards = state.seenCards)
         score += 65;
       } else if (rankCounts[r] === 2) {
         const live = counts.liveCopiesOfRank(rank);
-        // Scale pair value by how many copies of that rank are still live
         const liveFactor = live === 0 ? 0.2 : Math.min(1.15, 0.5 + live * 0.12);
         score += 24 * liveFactor;
       }
@@ -74,7 +81,6 @@ export function evaluateHandQuality(hand, roundDef, seenCards = state.seenCards)
           streak++;
           if (streak === 2) score += 16;
           if (streak === 3) {
-            // Bonus depends on whether either extending end card is still live
             const lowLive = vals[i] - 3 >= 1 ? counts.liveCopiesOfCard(suit, vals[i] - 3) : 0;
             const highLive = vals[i] + 1 <= 14 ? counts.liveCopiesOfCard(suit, vals[i] + 1) : 0;
             const liveMult = (lowLive + highLive) > 0 ? 1 : 0.45;
@@ -100,37 +106,46 @@ export function aiShouldTakeDiscard(player, topCard, ctx = state) {
   if (!topCard) return false;
   if (topCard.isJoker) return true;
   const roundDef = ROUNDS[ctx.roundIdx];
+  const decks = ctx.decksInPlay || DECK_COUNT;
 
   if (player.isDown) {
     return ctx.tableMelds.some(m => canLayOffOnMeld(topCard, m) || canSwapJokerInMeld(topCard, m) !== -1);
   }
 
-  const baseQ = evaluateHandQuality(player.hand, roundDef, ctx.seenCards);
-  const newQ = evaluateHandQuality([...player.hand, topCard], roundDef, ctx.seenCards);
+  const baseQ = evaluateHandQuality(player.hand, roundDef, ctx.seenCards, decks);
+  const newQ = evaluateHandQuality([...player.hand, topCard], roundDef, ctx.seenCards, decks);
   return (newQ - baseQ) >= 22;
 }
 
-export function aiShouldBuy(player, card, ctx = state) {
-  if (player.isDown || !card) return false;
-  if (card.isJoker) return true;
+export function aiBuyGain(player, card, ctx = state) {
+  if (!player || player.isDown || !card || card.discardedBy === player.idx) return -Infinity;
+  if (card.isJoker) return 200;
   const roundDef = ROUNDS[ctx.roundIdx];
-  const baseQ = evaluateHandQuality(player.hand, roundDef, ctx.seenCards);
-  const newQ = evaluateHandQuality([...player.hand, card], roundDef, ctx.seenCards);
+  const decks = ctx.decksInPlay || DECK_COUNT;
+  const baseQ = evaluateHandQuality(player.hand, roundDef, ctx.seenCards, decks);
+  const newQ = evaluateHandQuality([...player.hand, card], roundDef, ctx.seenCards, decks);
+  return newQ - baseQ;
+}
+
+export function aiShouldBuy(player, card, ctx = state) {
+  if (!player || player.isDown || !card || card.discardedBy === player.idx) return false;
+  if (card.isJoker) return true;
   const threshold = 34 + (player.buysUsed * 5);
-  return (newQ - baseQ) >= threshold;
+  return aiBuyGain(player, card, ctx) >= threshold;
 }
 
 export function aiChooseBestDiscard(player, ctx = state) {
   if (!player.hand || player.hand.length === 0) return null;
 
   const roundDef = ROUNDS[ctx.roundIdx];
+  const decks = ctx.decksInPlay || DECK_COUNT;
   const candidates = player.hand.filter(c => !c.isJoker);
 
   // Emergency fallback: if the AI only holds Joker(s) and no layoffs were available,
   // discard one rather than silently skipping its discard and desyncing turn flow.
   if (candidates.length === 0) return player.hand[0];
 
-  const counts = buildKnownCardCounts(ctx.seenCards, player.hand);
+  const counts = buildKnownCardCounts(ctx.seenCards, player.hand, decks);
   const nextPlayerIdx = (player.idx + 1) % ctx.players.length;
 
   let bestCard = candidates[0];
@@ -140,7 +155,7 @@ export function aiChooseBestDiscard(player, ctx = state) {
     const rem = player.hand.filter(x => x.id !== c.id);
     let score = player.isDown
       ? -handPoints(rem) * 2
-      : evaluateHandQuality(rem, roundDef, ctx.seenCards);
+      : evaluateHandQuality(rem, roundDef, ctx.seenCards, decks);
 
     // Strongly avoid discarding cards that can immediately lay off or swap on the table
     const playableOnTable = ctx.tableMelds.some(m => canLayOffOnMeld(c, m) || canSwapJokerInMeld(c, m) !== -1);
@@ -168,7 +183,7 @@ export function aiChooseBestDiscard(player, ctx = state) {
     }
 
     // Prefer shedding "dead" cards (fewer live copies remaining) when otherwise tied
-    const deadCopies = COPIES_PER_RANK - counts.liveCopiesOfRank(c.rank);
+    const deadCopies = counts.copiesPerRank - counts.liveCopiesOfRank(c.rank);
     score += deadCopies * 1.5;
 
     // Prefer shedding higher-point deadwood

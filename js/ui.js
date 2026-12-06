@@ -1,6 +1,6 @@
 import { ROUNDS, SUIT_SYM, RANK_LABEL } from './constants.js';
-import { state, drag } from './state.js';
-import { handPoints, validateSet, validateRun, canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
+import { state, drag, settings } from './state.js';
+import { cardText, handPoints, validateSet, validateRun, canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
 
 let toastTimer = null;
 
@@ -31,7 +31,7 @@ export function closeModal(id) {
 }
 
 export function closeAllModals() {
-  document.querySelectorAll('.modal-backdrop.open, .buy-sheet-backdrop.open').forEach(el => {
+  document.querySelectorAll('.modal-backdrop.open').forEach(el => {
     el.classList.remove('open');
   });
 }
@@ -44,15 +44,13 @@ export function renderCardHTML(card, size = 'md', extraClass = '', runSlot = nul
   const jokerRep = (runSlot && card.isJoker)
     ? `<div class="joker-rep">${RANK_LABEL[runSlot.rank]}${SUIT_SYM[runSlot.suit]}</div>`
     : '';
+  const bottomRight = jokerRep || `<span class="corner bottom-right" aria-hidden="true">${rankTxt}</span>`;
 
   return `
     <div class="pcard ${size} ${colorCls} ${extraClass}">
-      <div class="corner">
-        <span>${rankTxt}</span>
-        ${size !== 'mini' ? `<span>${suitTxt}</span>` : ''}
-      </div>
-      <div class="center-suit">${suitTxt}</div>
-      ${jokerRep}
+      <span class="corner top-left">${rankTxt}</span>
+      <span class="center-suit" aria-hidden="true">${suitTxt}</span>
+      ${bottomRight}
     </div>
   `;
 }
@@ -76,6 +74,86 @@ export function openDiscardHistory() {
   openModal('discardModal');
 }
 
+export function renderBuyButton() {
+  const btn = document.getElementById('btnBuyRace');
+  const labelEl = document.getElementById('buyBtnLabel');
+  const fillEl = document.getElementById('buyTimerFill');
+  if (!btn || !labelEl || !fillEl) return;
+
+  btn.classList.remove('buy-active', 'buy-denied');
+
+  if (state.buyDeniedText) {
+    btn.disabled = true;
+    btn.classList.add('buy-denied');
+    labelEl.textContent = state.buyDeniedText;
+    fillEl.style.transition = 'none';
+    fillEl.style.width = '0%';
+    return;
+  }
+
+  const race = state.buyRace;
+  if (race && !race.resolved && race.humanEligible) {
+    const remainingMs = Math.max(80, race.deadline - Date.now());
+    const pct = Math.max(0, Math.min(100, (remainingMs / race.durationMs) * 100));
+    btn.disabled = false;
+    btn.classList.add('buy-active');
+    labelEl.textContent = `BUY ${cardText(race.passedCard)}`;
+    fillEl.style.transition = 'none';
+    fillEl.style.width = `${pct.toFixed(1)}%`;
+    void fillEl.offsetWidth;
+    fillEl.style.transition = `width ${remainingMs}ms linear`;
+    fillEl.style.width = '0%';
+  } else {
+    btn.disabled = true;
+    labelEl.textContent = 'BUY';
+    fillEl.style.transition = 'none';
+    fillEl.style.width = '0%';
+  }
+}
+
+export function syncSettingsUI() {
+  const buySlider = document.getElementById('sliderBuySpeed');
+  const buyVal = document.getElementById('valBuySpeed');
+  const paceSlider = document.getElementById('sliderAnimPace');
+  const paceVal = document.getElementById('valAnimPace');
+  if (buySlider) buySlider.value = String(settings.aiBuyDelayMs);
+  if (buyVal) buyVal.textContent = `${(settings.aiBuyDelayMs / 1000).toFixed(1)}s`;
+  if (paceSlider) paceSlider.value = String(settings.animPace);
+  if (paceVal) paceVal.textContent = `${Number(settings.animPace).toFixed(1)}x`;
+}
+
+export function renderTutorialOverlay(steps) {
+  document.querySelectorAll('.tutorial-spotlight').forEach(el => el.classList.remove('tutorial-spotlight'));
+  const overlay = document.getElementById('tutorialOverlay');
+  if (!overlay) return;
+  if (!state.tutorialOpen || !steps || steps.length === 0) {
+    overlay.hidden = true;
+    return;
+  }
+  overlay.hidden = false;
+  const idx = Math.max(0, Math.min(steps.length - 1, state.tutorialStep));
+  const step = steps[idx];
+  document.getElementById('tutStepBadge').textContent = `Step ${idx + 1} / ${steps.length}`;
+  document.getElementById('tutTitle').textContent = step.title;
+  document.getElementById('tutBody').innerHTML = step.body;
+
+  const prevBtn = document.getElementById('btnTutorialPrev');
+  const nextBtn = document.getElementById('btnTutorialNext');
+  if (prevBtn) prevBtn.disabled = idx === 0;
+  if (nextBtn) nextBtn.textContent = idx === steps.length - 1 ? 'Finish' : 'Next';
+
+  if (step.target) {
+    const selectors = step.target.split(',').map(s => s.trim());
+    for (const sel of selectors) {
+      const targetEl = document.querySelector(sel);
+      if (targetEl && !targetEl.hidden && !targetEl.closest('[hidden]')) {
+        targetEl.classList.add('tutorial-spotlight');
+        break;
+      }
+    }
+  }
+}
+
 export function renderAll() {
   const roundDef = ROUNDS[state.roundIdx];
   document.getElementById('roundPill').textContent = `R${roundDef.num}/7 • ${roundDef.name}`;
@@ -83,9 +161,12 @@ export function renderAll() {
   // 1. Opponents Bar
   const oppBar = document.getElementById('opponentsBar');
   oppBar.innerHTML = state.players.slice(1).map(p => {
-    const isActive = state.turnIdx === p.idx && state.phase !== 'ROUND_END';
+    const isActive = state.turnIdx === p.idx && state.phase !== 'ROUND_END' && state.phase !== 'PRE_ROUND';
+    const wantsBuy = state.aiWantBuyers.includes(p.idx);
+    const cls = ['opp-card', isActive ? 'active-turn' : '', wantsBuy ? 'wants-buy' : ''].filter(Boolean).join(' ');
     return `
-      <div class="opp-card ${isActive ? 'active-turn' : ''}" data-player-idx="${p.idx}">
+      <div class="${cls}" data-player-idx="${p.idx}">
+        ${wantsBuy ? '<div class="wants-buy-badge">🙋 WANTS TO BUY</div>' : ''}
         <div class="opp-top">
           <div class="opp-name">${p.name} ${p.isDown ? '<span class="down-badge">DOWN</span>' : ''}</div>
           <span class="opp-cards-pill">${p.hand.length}🃏</span>
@@ -113,7 +194,7 @@ export function renderAll() {
     ? renderCardHTML(topDiscard, 'md')
     : `<div class="empty-discard">Empty</div>`;
 
-  // 3. Table Melds & Staging Slots (preserve scroll position across re-renders)
+  // 3. Table Melds (preserve scroll position across re-renders)
   const human = state.players[0];
   const isHumanPlay = state.turnIdx === 0 && state.phase === 'PLAY';
   const draggingCard = (drag.started && (drag.source === 'hand' || drag.source === 'staging')) ? drag.card : null;
@@ -121,56 +202,16 @@ export function renderAll() {
 
   const meldsEl = document.getElementById('meldsContainer');
   const prevScrollTop = meldsEl.scrollTop;
-  const htmlParts = [];
-
-  if (isHumanPlay && !human.isDown) {
-    const slotsHTML = state.stagingSlots.map((slot, sIdx) => {
-      const v = slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards);
-      const minNeeded = slot.type === 'set' ? 3 : 4;
-      let statusText = `0/${minNeeded}`;
-      let cls = '';
-      if (v) {
-        statusText = '✓ VALID';
-        cls = 'valid';
-      } else if (slot.cards.length > 0 && slot.cards.length < minNeeded) {
-        statusText = `Need ${minNeeded - slot.cards.length}`;
-      } else if (slot.cards.length >= minNeeded) {
-        statusText = `Invalid ${slot.type}`;
-        cls = 'invalid';
-      }
-
-      const cardsHTML = slot.cards.length === 0
-        ? `<div class="staging-placeholder">Tap or drag ${slot.type} cards</div>`
-        : slot.cards.map(c => {
-            const dim = (drag.started && drag.source === 'staging' && drag.cardId === c.id) ? 'dragging-source' : '';
-            return `<div class="staging-card-wrap" data-slot-idx="${sIdx}" data-card-id="${c.id}" style="display:flex; touch-action:none;">${renderCardHTML(c, 'mini', dim)}</div>`;
-          }).join('');
-
-      return `
-        <div class="staging-slot ${cls}" data-slot-idx="${sIdx}">
-          <div class="staging-head">
-            <span>${slot.label}</span>
-            <span class="staging-status">${statusText}</span>
-          </div>
-          <div class="staging-cards">${cardsHTML}</div>
-        </div>
-      `;
-    }).join('');
-
-    htmlParts.push(`<div class="staging-bar">${slotsHTML}</div>`);
-  }
 
   if (state.tableMelds.length === 0) {
-    if (htmlParts.length === 0) {
-      htmlParts.push(`
-        <div class="melds-empty">
-          <div>No contracts laid down yet.</div>
-          <div style="font-size:11px; opacity:0.8;">Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.</div>
-        </div>
-      `);
-    }
+    meldsEl.innerHTML = `
+      <div class="melds-empty">
+        <div>No contracts laid down yet.</div>
+        <div style="font-size:11px; opacity:0.8;">Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.</div>
+      </div>
+    `;
   } else {
-    htmlParts.push(state.tableMelds.map(m => {
+    meldsEl.innerHTML = state.tableMelds.map(m => {
       const isSwap = canInteractMelds && canSwapJokerInMeld(draggingCard, m) !== -1;
       const isLay = canInteractMelds && !isSwap && canLayOffOnMeld(draggingCard, m);
 
@@ -191,32 +232,99 @@ export function renderAll() {
           <div class="meld-cards">${cardsHTML}</div>
         </div>
       `;
-    }).join(''));
+    }).join('');
   }
-
-  meldsEl.innerHTML = htmlParts.join('');
   meldsEl.scrollTop = prevScrollTop;
 
-  // 4. Player Hand & Badges
-  document.getElementById('humanDownBadge').style.display = human.isDown ? 'inline-block' : 'none';
-  document.getElementById('humanBuysBadge').textContent = `Buys: ∞ (${human.buysUsed})`;
-  document.getElementById('humanPtsBadge').textContent = `Hand: ${handPoints(human.hand)} pts`;
-  document.getElementById('humanScoreBadge').textContent = `Total: ${human.totalScore}`;
+  // 4. Persistent Contract Builder Tray (Above Hand & Controls)
+  const contractTray = document.getElementById('contractTray');
+  const stagingContainer = document.getElementById('stagingSlotsContainer');
+  const contractReqPill = document.getElementById('contractReqPill');
+  const layDownBtn = document.getElementById('btnLayDown');
+  const allSlotsValid = state.stagingSlots.length > 0 && state.stagingSlots.every(slot =>
+    Boolean(slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards))
+  );
 
-  const hintEl = document.getElementById('handHint');
-  if (isHumanDraw) {
-    hintEl.textContent = 'Drag Stock or Discard into hand • Tap Discard for history';
-  } else if (isHumanPlay) {
-    hintEl.textContent = human.isDown
-      ? 'Tap a card to auto-play on table • Drag to Discard to end turn'
-      : 'Tap cards to auto-slot contract • Drag to Discard to end turn';
-  } else {
-    hintEl.textContent = 'Drag cards to organize • Use Sort buttons below';
+  if (contractTray && stagingContainer && layDownBtn) {
+    if (human.isDown) {
+      contractTray.hidden = true;
+    } else {
+      contractTray.hidden = false;
+      if (contractReqPill) contractReqPill.textContent = roundDef.name;
+      stagingContainer.dataset.slotCount = String(state.stagingSlots.length);
+
+      stagingContainer.innerHTML = state.stagingSlots.map((slot, sIdx) => {
+        const v = slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards);
+        const minNeeded = slot.type === 'set' ? 3 : 4;
+        let statusText = `0/${minNeeded}`;
+        let cls = '';
+        if (v) {
+          statusText = '✓ VALID';
+          cls = 'valid';
+        } else if (slot.cards.length > 0 && slot.cards.length < minNeeded) {
+          statusText = `Need ${minNeeded - slot.cards.length}`;
+        } else if (slot.cards.length >= minNeeded) {
+          statusText = `Invalid ${slot.type}`;
+          cls = 'invalid';
+        }
+
+        const cardsHTML = slot.cards.length === 0
+          ? `<div class="staging-placeholder">Tap or drag ${slot.type} cards</div>`
+          : slot.cards.map(c => {
+              const isDragSrc = drag.started && drag.source === 'staging' && drag.cardId === c.id;
+              const isAnimHide = state.animatingCardIds.has(c.id);
+              const extra = [isDragSrc ? 'dragging-source' : '', isAnimHide ? 'is-anim-hidden' : ''].filter(Boolean).join(' ');
+              return `<div class="staging-card-wrap" data-slot-idx="${sIdx}" data-card-id="${c.id}">${renderCardHTML(c, 'mini', extra)}</div>`;
+            }).join('');
+
+        return `
+          <div class="staging-slot ${cls}" data-slot-idx="${sIdx}">
+            <div class="staging-head">
+              <span>${slot.label}</span>
+              <span class="staging-status">${statusText}</span>
+            </div>
+            <div class="staging-cards">${cardsHTML}</div>
+          </div>
+        `;
+      }).join('');
+
+      const canLayDown = isHumanPlay && !human.isDown && allSlotsValid;
+      layDownBtn.disabled = !canLayDown;
+      layDownBtn.classList.toggle('ready', canLayDown);
+      if (canLayDown) {
+        layDownBtn.title = 'Confirm and lay down your contract';
+      } else if (!allSlotsValid) {
+        layDownBtn.title = `Complete ${roundDef.name} to enable Lay Down`;
+      } else {
+        layDownBtn.title = 'Available during your Play phase after drawing';
+      }
+    }
   }
+
+  // 5. Flip to Begin Overlay & Centered BUY Button
+  const flipBar = document.getElementById('flipBeginBar');
+  const flipInfo = document.getElementById('flipBeginInfo');
+  if (flipBar) {
+    flipBar.hidden = state.phase !== 'PRE_ROUND';
+    if (state.phase === 'PRE_ROUND' && flipInfo) {
+      const starter = state.players[state.turnIdx];
+      flipInfo.textContent = `Round ${roundDef.num}: ${roundDef.name} • ${starter.name} ${starter.idx === 0 ? 'go' : 'goes'} first`;
+    }
+  }
+  renderBuyButton();
+
+  // 6. Player Hand & Badges
+  const allHumanUnplayed = [...human.hand, ...state.stagingSlots.flatMap(s => s.cards)];
+  const downBadge = document.getElementById('humanDownBadge');
+  if (downBadge) downBadge.style.display = human.isDown ? 'inline-block' : 'none';
+  const ptsBadge = document.getElementById('humanPtsBadge');
+  if (ptsBadge) ptsBadge.textContent = `Hand: ${handPoints(allHumanUnplayed)} pts`;
+  const scoreBadge = document.getElementById('humanScoreBadge');
+  if (scoreBadge) scoreBadge.textContent = `Total: ${human.totalScore}`;
 
   renderHandOnly();
 
-  // 5. Scoreboard Modal Table
+  // 7. Scoreboard Modal Table
   const sorted = [...state.players].sort((a, b) => a.totalScore - b.totalScore);
   document.getElementById('scoreTable').innerHTML = `
     <thead><tr><th>#</th><th>Player</th><th>Status</th><th>Total Pts</th></tr></thead>
@@ -239,14 +347,16 @@ export function renderHandOnly() {
   const handEl = document.getElementById('handContainer');
   const count = human.hand.length;
   const containerW = Math.max(260, handEl.clientWidth - 10);
-  const cardW = 56;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
+  const cardW = vw >= 960 ? 78 : (vw >= 640 ? 68 : 56);
 
   let marginLeft = 0;
   if (count > 1) {
     const needed = cardW * count;
     if (needed > containerW) {
       marginLeft = Math.floor((containerW - cardW) / (count - 1)) - cardW;
-      marginLeft = Math.max(-40, Math.min(-4, marginLeft));
+      const minNeg = -Math.round(cardW * 0.72);
+      marginLeft = Math.max(minNeg, Math.min(-4, marginLeft));
     } else {
       marginLeft = -6;
     }
@@ -259,9 +369,13 @@ export function renderHandOnly() {
     }
     const c = human.hand[i];
     const isSource = drag.started && drag.source === 'hand' && drag.cardId === c.id;
+    const isNew = state.newCardIds.has(c.id);
+    const isHidden = state.animatingCardIds.has(c.id);
     const ml = i === 0 ? 0 : marginLeft;
+    const wrapCls = ['hand-card-wrap', isNew ? 'is-new' : '', isHidden ? 'is-anim-hidden' : ''].filter(Boolean).join(' ');
+    const badgeHTML = isNew ? '<span class="new-badge">NEW</span>' : '';
     items.push(
-      `<div class="hand-card-wrap" data-card-id="${c.id}" style="z-index:${i + 1}; margin-left:${ml}px;">${renderCardHTML(c, 'hand-card', isSource ? 'dragging-source' : '')}</div>`
+      `<div class="${wrapCls}" data-card-id="${c.id}" style="z-index:${i + 1}; margin-left:${ml}px;">${badgeHTML}${renderCardHTML(c, 'hand-card', isSource ? 'dragging-source' : '')}</div>`
     );
   }
   if (drag.started && drag.insertIdx >= count) {

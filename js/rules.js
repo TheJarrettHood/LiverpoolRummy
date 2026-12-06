@@ -25,17 +25,36 @@ export function shuffleInPlace(arr, rng = Math.random) {
   return arr;
 }
 
-export function createDeck(rng = Math.random) {
+export function createSingleDeck(nextIdFn = null, rng = Math.random) {
   const deck = [];
-  let id = 1;
-  for (let d = 0; d < DECK_COUNT; d++) {
+  let localId = 1;
+  const alloc = nextIdFn || (() => localId++);
+  for (const suit of SUITS) {
+    for (let rank = 1; rank <= 13; rank++) {
+      deck.push({ id: alloc(), rank, suit, isJoker: false, discardedBy: -1 });
+    }
+  }
+  deck.push({ id: alloc(), rank: 0, suit: 'J', isJoker: true, discardedBy: -1 });
+  deck.push({ id: alloc(), rank: 0, suit: 'J', isJoker: true, discardedBy: -1 });
+  return shuffleInPlace(deck, rng);
+}
+
+export function createDeck(deckCount = DECK_COUNT, nextIdFn = null, rng = Math.random) {
+  if (typeof deckCount === 'function') {
+    rng = deckCount;
+    deckCount = DECK_COUNT;
+  }
+  const deck = [];
+  let localId = 1;
+  const alloc = nextIdFn || (() => localId++);
+  for (let d = 0; d < deckCount; d++) {
     for (const suit of SUITS) {
       for (let rank = 1; rank <= 13; rank++) {
-        deck.push({ id: id++, rank, suit, isJoker: false });
+        deck.push({ id: alloc(), rank, suit, isJoker: false, discardedBy: -1 });
       }
     }
-    deck.push({ id: id++, rank: 0, suit: 'J', isJoker: true });
-    deck.push({ id: id++, rank: 0, suit: 'J', isJoker: true });
+    deck.push({ id: alloc(), rank: 0, suit: 'J', isJoker: true, discardedBy: -1 });
+    deck.push({ id: alloc(), rank: 0, suit: 'J', isJoker: true, discardedBy: -1 });
   }
   return shuffleInPlace(deck, rng);
 }
@@ -56,7 +75,7 @@ export function validateSet(cards) {
  *
  * Options:
  * - preferLow: if true, extra Jokers extend downward before upward (e.g. when a player places a Joker at the front).
- * - preferredStart / preferredEnd: optional bounds hint used when extending an existing table run so existing Jokers keep their slots.
+ * - preferredStart / preferredEnd: optional bounds hint used when creating a run from candidate slots.
  */
 export function validateRun(cards, options = {}) {
   if (!cards || cards.length < 4) return null;
@@ -111,9 +130,6 @@ export function validateRun(cards, options = {}) {
     }
     if (candidates.length === 0) continue;
 
-    // Choose placement:
-    // 1. If extending an existing run with known Joker slots, preserve existing Joker positions first.
-    // 2. Otherwise respect preferLow (front-placed Joker) or default high-extension.
     for (const cand of candidates) {
       const byVal = new Map(mapped.map(m => [m.val, m.card]));
       let score = 0;
@@ -133,7 +149,6 @@ export function validateRun(cards, options = {}) {
       if (score > bestOverlap) {
         bestOverlap = score;
 
-        // Preserve existing Joker card IDs in their slots when extending
         const existingByVal = options.existingJokerMap || new Map();
         const usedJokers = new Set();
         const slots = [];
@@ -167,30 +182,59 @@ export function validateRun(cards, options = {}) {
   return bestMatch;
 }
 
+/**
+ * Extends a table meld while strictly locking existing run Joker ranks in place.
+ * A natural card matching a locked Joker rank cannot slide the Joker — it can only swap.
+ */
 export function extendMeld(meld, card) {
   if (meld.type === 'set') {
     return validateSet([...meld.cards, card]);
   }
-  const existingJokerMap = new Map();
-  const existingJokerVals = [];
-  let preferredStart = null;
-  let preferredEnd = null;
-  if (meld.slots && meld.slots.length > 0) {
-    preferredStart = meld.slots[0].val;
-    preferredEnd = meld.slots[meld.slots.length - 1].val;
-    for (const s of meld.slots) {
-      if (s.card.isJoker) {
-        existingJokerMap.set(s.val, s.card);
-        existingJokerVals.push(s.val);
-      }
+  const slots = meld.slots;
+  if (!slots || slots.length === 0) return null;
+
+  const suit = slots[0].suit;
+  const startVal = slots[0].val;
+  const endVal = slots[slots.length - 1].val;
+
+  if (card.isJoker) {
+    const naturals = slots.filter(s => !s.card.isJoker).length;
+    const jokers = slots.length - naturals;
+    if (jokers + 1 > naturals) return null;
+
+    if (endVal < 14) {
+      const nextVal = endVal + 1;
+      const newSlots = [...slots, { val: nextVal, rank: nextVal === 14 ? 1 : nextVal, suit, card }];
+      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+    }
+    if (startVal > 1) {
+      const prevVal = startVal - 1;
+      const newSlots = [{ val: prevVal, rank: prevVal, suit, card }, ...slots];
+      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+    }
+    return null;
+  }
+
+  if (card.suit !== suit) return null;
+
+  if (startVal > 1) {
+    const lowTargetRank = startVal - 1;
+    if (card.rank === lowTargetRank) {
+      const newSlots = [{ val: startVal - 1, rank: card.rank, suit, card }, ...slots];
+      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
     }
   }
-  return validateRun([...meld.cards, card], {
-    existingJokerMap,
-    existingJokerVals,
-    preferredStart,
-    preferredEnd
-  });
+
+  if (endVal < 14) {
+    const highTargetVal = endVal + 1;
+    const highTargetRank = highTargetVal === 14 ? 1 : highTargetVal;
+    if (card.rank === highTargetRank) {
+      const newSlots = [...slots, { val: highTargetVal, rank: card.rank, suit, card }];
+      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+    }
+  }
+
+  return null;
 }
 
 export function canLayOffOnMeld(card, meld) {
