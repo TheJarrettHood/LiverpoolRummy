@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Liverpool Rummy — Grandmaster Edition</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="animLayer"></div>
+    <div id="toast"></div>
+
+    <!-- 1. Compact Header -->
+    <header class="header">
+      <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+        <div class="round-pill" id="roundPill">R1/7 • 2 Sets</div>
+        <span class="gm-badge">GM AI</span>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" type="button" data-open-modal="scoreModal">Scores</button>
+        <button class="icon-btn" type="button" data-open-modal="rulesModal">Rules</button>
+        <button class="icon-btn" type="button" data-open-modal="newGameModal">New</button>
+      </div>
+    </header>
+
+    <!-- 2. Opponents Bar -->
+    <section class="opponents-bar" id="opponentsBar"></section>
+
+    <!-- 3. Live Action Ticker -->
+    <div class="ticker" id="ticker">Dealing Round 1...</div>
+
+    <!-- 4. Center Table Zone -->
+    <main class="table-zone">
+      <div class="piles-row">
+        <div class="pile-wrapper">
+          <div class="pile-label">Stock (<span id="stockCount">0</span>)</div>
+          <div class="card-slot" id="stockSlot" style="touch-action:none;" title="Drag or tap to draw from Stock">
+            <div class="stock-back">
+              <div>★</div>
+              <span>STOCK</span>
+            </div>
+          </div>
+        </div>
+        <div class="pile-wrapper">
+          <div class="pile-label">Discard (<span id="discardCount">0</span>)</div>
+          <div class="card-slot" id="discardSlot" style="touch-action:none;" title="Tap to inspect • Drag to draw or discard">
+            <div class="empty-discard">Empty</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="melds-scroll" id="meldsContainer">
+        <div class="melds-empty">
+          <div>No contracts laid down yet.</div>
+          <div style="font-size:11px; opacity:0.8;">Complete this round's contract to lay down &amp; lay off!</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 5. Player Hand Tray (Drag & Drop + Sort Controls) -->
+    <section class="hand-tray" id="handTray">
+      <div class="hand-info">
+        <div class="hand-badges">
+          <span style="color:#fff; font-weight:800;">YOUR HAND</span>
+          <span class="info-pill green" id="humanDownBadge" style="display:none;">DOWN</span>
+          <span class="info-pill gold" id="humanBuysBadge">Buys: ∞</span>
+        </div>
+        <div class="hand-badges">
+          <span class="info-pill" id="humanPtsBadge">Hand: 0 pts</span>
+          <span class="info-pill" id="humanScoreBadge">Total: 0</span>
+        </div>
+      </div>
+      <div class="hand-hint" id="handHint">Tap to auto-play • Drag to organize or discard</div>
+      <div class="hand-sort-row">
+        <button class="sort-pill-btn" type="button" id="btnSortSet">Sort: Sets (Rank)</button>
+        <button class="sort-pill-btn" type="button" id="btnSortRun">Sort: Runs (Suit)</button>
+      </div>
+      <div class="hand-cards-scroll" id="handContainer"></div>
+    </section>
+
+    <!-- Buy Prompt Floating Panel (Hand Remains Visible Below) -->
+    <div class="buy-sheet-backdrop" id="buySheet">
+      <div class="buy-sheet">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="color:var(--gold); font-size:13px;">BUY OPPORTUNITY • Inspect Your Hand Below</strong>
+          <span class="info-pill gold" id="buySheetRemaining">Unlimited Buys</span>
+        </div>
+        <div class="buy-content">
+          <div id="buyCardPreview"></div>
+          <div style="font-size:12px; line-height:1.4; color:#e2e8f0;">
+            <div id="buyPromptText" style="font-weight:700; color:#fff; margin-bottom:3px;"></div>
+            Take this card <strong>+ 1 penalty card</strong> from Stock. You can drag &amp; sort your hand below before deciding.
+          </div>
+        </div>
+        <div class="buy-actions">
+          <button type="button" id="btnBuyPass" style="background:rgba(255,255,255,0.12); color:#fff;">PASS</button>
+          <button type="button" id="btnBuyAccept" style="background:linear-gradient(135deg,#f5c542,#d97706); color:#1c1917;">BUY (+1 Penalty)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Discard Pile History Modal -->
+    <div class="modal-backdrop" id="discardModal">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3 class="modal-title" id="discardModalTitle">Discard Pile</h3>
+          <button class="close-btn" type="button" data-close-modal="discardModal">✕</button>
+        </div>
+        <div style="font-size:12px; color:#cbd5e1;">
+          Ordered from <strong>most recent (Top)</strong> to oldest.
+        </div>
+        <div class="discard-history-grid" id="discardHistoryGrid"></div>
+      </div>
+    </div>
+
+    <!-- Scoreboard Modal -->
+    <div class="modal-backdrop" id="scoreModal">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3 class="modal-title">Leaderboard (Lowest Wins)</h3>
+          <button class="close-btn" type="button" data-close-modal="scoreModal">✕</button>
+        </div>
+        <table class="score-table" id="scoreTable"></table>
+      </div>
+    </div>
+
+    <!-- Round Summary Modal -->
+    <div class="modal-backdrop" id="roundEndModal">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3 class="modal-title" id="roundEndTitle">Round Complete!</h3>
+        </div>
+        <div id="roundEndSubtitle" style="font-size:13px; color:#a7f3d0; font-weight:600;"></div>
+        <table class="score-table" id="roundEndTable"></table>
+        <button class="act-btn primary" type="button" id="btnNextRound" style="justify-content:center; padding:12px; font-size:14px;">Deal Next Round</button>
+      </div>
+    </div>
+
+    <!-- Rules Modal -->
+    <div class="modal-backdrop" id="rulesModal">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3 class="modal-title">Liverpool Rummy Rules</h3>
+          <button class="close-btn" type="button" data-close-modal="rulesModal">✕</button>
+        </div>
+        <div class="rules-list">
+          <div><strong>7 Progressive Contracts:</strong><br>
+            R1: 2 Sets (10) • R2: 1 Set, 1 Run (10) • R3: 2 Runs (10)<br>
+            R4: 3 Sets (10) • R5: 2 Sets, 1 Run (12) • R6: 1 Set, 2 Runs (12)<br>
+            R7: 3 Runs (12 cards)
+          </div>
+          <div><strong>Melds:</strong> A <em>Set</em> is 3+ cards of the same rank. A <em>Run</em> is 4+ consecutive cards of the same suit (Ace is high or low, no wrap). Jokers are wild.</div>
+          <div><strong>Buying (Unlimited):</strong> When a player draws from Stock instead of taking the top Discard, other players (not yet down) may buy that discard + 1 penalty card with no buy limit.</div>
+          <div><strong>Strict Joker Taboo:</strong> Discarding a Joker is forbidden unless your hand contains only Jokers with no legal table layoff.</div>
+          <div><strong>Tap-to-Play &amp; Drag-to-Discard:</strong> Tap any card in your hand to auto-play it into a valid meld, Joker swap, or contract slot (or drag it directly). Drag any non-Joker card to the Discard pile to end your turn.</div>
+          <div><strong>Scoring (Lowest Total Wins):</strong> 2–7 = 5 pts, 8–K = 10 pts, Ace = 20 pts, Joker = 50 pts.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- New Game Confirm Modal -->
+    <div class="modal-backdrop" id="newGameModal">
+      <div class="modal-box" style="max-width:320px;">
+        <div class="modal-header">
+          <h3 class="modal-title">Start New Match?</h3>
+          <button class="close-btn" type="button" data-close-modal="newGameModal">✕</button>
+        </div>
+        <div style="font-size:13px; color:#cbd5e1;">This will reset all 7 rounds and scores against the Grandmaster AIs.</div>
+        <div style="display:flex; gap:8px;">
+          <button class="act-btn" type="button" style="flex:1; justify-content:center;" data-close-modal="newGameModal">Cancel</button>
+          <button class="act-btn danger" type="button" id="btnResetMatch" style="flex:1; justify-content:center;">Reset Match</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/game.js"></script>
+</body>
+</html>
