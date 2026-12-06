@@ -1,4 +1,4 @@
-import { ROUNDS, SUITS, DECK_COUNT, SAVE_STORAGE_KEY } from './constants.js';
+import { ROUNDS, SUITS, SUIT_SYM, RANK_LABEL, DECK_COUNT, SAVE_STORAGE_KEY } from './constants.js';
 import {
   state,
   settings,
@@ -6,12 +6,17 @@ import {
   allocCardId,
   nextSession,
   isSessionActive,
+  cancelTimer,
   scheduleTimer,
+  isGamePaused,
+  setPauseStateListener,
   pauseForTutorial,
   resumeFromTutorial,
   pauseForModal,
   resumeFromModal,
   isHumanSplitReady,
+  clearPendingTurnState,
+  hasPendingTurnPlays,
   serializeGameState,
   validateSaveSnapshot,
   saveGameToStorage,
@@ -36,6 +41,8 @@ import {
   findAdjacentSameSuitRunIndices,
   splitRunCards,
   extendMeld,
+  getRunJokerEndOptions,
+  chooseSmartJokerEnd,
   canLayOffOnMeld,
   canSwapJokerInMeld,
   canDiscardJokerFallback
@@ -46,11 +53,13 @@ import { animateCardFlight, getValidRect, showOppAction, clearAnimLayer } from '
 import {
   renderAll,
   renderHandOnly,
+  fitTableMelds,
   renderBuyButton,
   syncSettingsUI,
   syncSaveLoadUI,
   renderRoundEndModal,
   renderTutorialOverlay,
+  positionTutorialOverlay,
   openDiscardHistory,
   setTicker,
   showToast,
@@ -63,38 +72,148 @@ import { initDragEngine, cleanupDrag, sweepOrphanDragGhosts, applyActiveSort, so
 const TUTORIAL_STEPS = [
   {
     target: '#roundPill',
-    title: '1. Progressive Contracts',
-    body: 'Liverpool Rummy spans <strong>7 progressive rounds</strong>, starting with 2 Sets and ending with 3 Runs. A <em>Set</em> is 3+ cards of the same rank; a <em>Run</em> is 4+ consecutive same-suit cards. Starting player rotates clockwise each round.'
+    pad: 6,
+    radius: '999px',
+    title: '1. Build Your Contract',
+    summary: "Complete each round's sets &amp; runs across 7 rounds.",
+    visual: `
+      <div class="tut-grid-2">
+        <div class="tut-box">
+          <div class="tut-box-title">Set</div>
+          <div class="tut-cards">
+            <span class="tut-card black">7♠</span>
+            <span class="tut-card red">7♥</span>
+            <span class="tut-card red">7♦</span>
+          </div>
+          <div class="tut-box-sub">3+ same rank • distinct</div>
+        </div>
+        <div class="tut-box">
+          <div class="tut-box-title">Run</div>
+          <div class="tut-cards">
+            <span class="tut-card black">4♣</span>
+            <span class="tut-card black">5♣</span>
+            <span class="tut-card black">6♣</span>
+            <span class="tut-card black">7♣</span>
+          </div>
+          <div class="tut-box-sub">4+ same suit • A low/high</div>
+        </div>
+      </div>
+    `,
+    chips: ['🃏 Jokers are wild', '🏆 Lowest total score wins']
   },
   {
-    target: '#btnFlipBegin, .piles-row',
-    title: '2. Flip to Begin & Deck Expansion',
-    body: 'Review and organize your hand first, then tap <strong>Flip to Begin</strong>. Tap or drag <strong>Stock</strong> or <strong>Discard</strong> to draw (use <strong>History</strong> under Discard to inspect). When Stock empties, a fresh 54-card deck is added—Discard is never reshuffled.'
-  },
-  {
-    target: '#btnBuyRace',
-    title: '3. Reflex Buying & DENIED! Veto',
-    body: 'When a player draws from Stock, hit the <strong>BUY</strong> button fast to claim the passed card (+1 penalty from Stock). You get unlimited buys, but can never buy your own discard. If an AI claims it first, <strong>BUY</strong> flashes <strong>DENIED!</strong> On your draw, <strong>🙋 WANTS TO BUY</strong> marks AIs eyeing the discard.'
-  },
-  {
-    target: '#handTray',
-    title: '4. NEW Highlights (Two-Tap)',
-    body: 'Any card entering your hand glows <strong>NEW</strong> across turns until you hover it for &gt;0.5s or tap it. On your turn, the <strong>first tap</strong> clears the NEW highlight and the <strong>second tap</strong> plays it.'
+    target: '#pilesRow',
+    pad: 6,
+    radius: '16px',
+    title: '2. Draw a Card',
+    summary: 'Start every turn by drawing from Stock or Discard.',
+    renderVisual: (s) => `
+      ${s.phase === 'PRE_ROUND' ? '<div class="tut-context-note">Start the round by tapping "Flip to Begin" first</div>' : ''}
+      <div class="tut-grid-2">
+        <div class="tut-box">
+          <div class="tut-box-title">Stock</div>
+          <div class="tut-cards">
+            <span class="tut-card back">★</span>
+          </div>
+          <div class="tut-box-sub">Tap or drag • hidden</div>
+        </div>
+        <div class="tut-box">
+          <div class="tut-box-title">Discard</div>
+          <div class="tut-cards">
+            <span class="tut-card red">K♥</span>
+          </div>
+          <div class="tut-box-sub">Tap or drag • face-up</div>
+        </div>
+      </div>
+    `,
+    chips: ['📜 History shows past discards', '♻️ Empty Stock adds a new deck']
   },
   {
     target: '#contractTray',
-    title: '5. Contract Builder & Lay Down',
-    body: 'Tap or drag cards into the <strong>Contract Builder</strong> across turns—cards stay there until you pull them back or lay down. On rounds requiring 2+ Runs, tap <strong>Split</strong> to announce a consecutive same-suit split run <strong>one turn prior</strong>. Once every slot is valid during your Play phase, press <strong>Lay Down</strong> to lock your contract in place (you and AIs can still lay off cards or swap Jokers on it).'
+    pad: 6,
+    radius: '12px',
+    title: '3. Stage & Lay Down',
+    summary: 'Build sets &amp; runs here across turns, then tap <strong>Lay Down</strong>.',
+    visual: `
+      <div class="tut-flow">
+        <span class="tut-badge">Tap / Drag</span>
+        <span class="tut-arrow">→</span>
+        <span class="tut-badge">Fill Slots</span>
+        <span class="tut-arrow">→</span>
+        <span class="tut-badge gold">Lay Down</span>
+      </div>
+      <div class="tut-split-strip">
+        <span class="tut-badge">Split</span>
+        <span>A-2-3-4♠</span>
+        <span>|</span>
+        <span>5-6-7-8♠</span>
+        <span class="tut-badge sky">1 turn early</span>
+      </div>
+    `,
+    chips: ['📌 Staged cards stay between turns', '✨ Once down, lay off on any meld']
   },
   {
     target: '#discardSlot',
-    title: '6. Locked Jokers & Drag-to-Discard',
-    body: 'Jokers in a table run stay <strong>locked</strong> to their exact card—only swapping with that exact natural card frees them. Discarding a Joker is taboo (unless stuck with only Jokers). You must <strong>drag</strong> a card onto Discard to end your turn.'
+    pad: 6,
+    radius: '12px',
+    title: '4. Drag to Discard',
+    summary: 'End your turn by dragging 1 card onto Discard.',
+    visual: `
+      <div class="tut-flow">
+        <span class="tut-card red">9♦</span>
+        <span class="tut-arrow">── drag ──▶</span>
+        <span class="tut-badge">DISCARD</span>
+      </div>
+      <div class="tut-callout-row">
+        <div class="tut-callout">
+          <span class="tut-card black new-glow">NEW</span>
+          <span>1st tap clears, 2nd plays</span>
+        </div>
+        <div class="tut-callout">
+          <span class="tut-card joker">JK★</span>
+          <span>Never discard a Joker</span>
+        </div>
+      </div>
+    `,
+    chips: ['🖐 Drag cards to reorder hand', '⚡ Sort auto-sorts new draws']
+  },
+  {
+    target: '#btnBuyRace',
+    pad: 6,
+    radius: '999px',
+    title: '5. Reflex BUY',
+    summary: "Want an opponent's discard? Tap <strong>BUY</strong> before the bar runs out!",
+    visual: `
+      <div class="tut-flow">
+        <span class="tut-badge gold">BUY Q♠</span>
+        <span class="tut-arrow">→</span>
+        <span class="tut-card black">Q♠</span>
+        <span class="tut-arrow">+</span>
+        <span class="tut-card back">★</span>
+        <span class="tut-badge muted">+1 Penalty</span>
+      </div>
+      <div class="tut-callout-row">
+        <div class="tut-callout"><span class="tut-badge green">⚡ Claimed!</span></div>
+        <div class="tut-callout"><span class="tut-badge red">🔴 DENIED!</span><span>beat to it</span></div>
+      </div>
+    `,
+    chips: ['♾ Unlimited buys before laying down', "🚫 Can't buy your own discard"]
   },
   {
     target: '#btnHeaderMenu',
-    title: '7. Menu, Save & Scoring',
-    body: 'Tap the <strong>⚙️ Menu</strong> gear icon in the top-right for <strong>Save / Load</strong>, <strong>Tutorial</strong>, <strong>Settings</strong> (AI Buy Speed &amp; Animation Pace), <strong>Scores</strong>, <strong>Rules</strong>, and <strong>New Game</strong>. Lowest total wins: <strong>2–7 = 5 pts</strong>, <strong>8–K = 10 pts</strong>, <strong>Ace = 20 pts</strong>, <strong>Joker = 50 pts</strong>.'
+    pad: 6,
+    radius: '10px',
+    title: '6. Scoring & Menu',
+    summary: 'Empty your hand first to win the round — lowest score wins!',
+    visual: `
+      <div class="tut-score-grid">
+        <div class="tut-score-tile"><span class="tut-score-rank">2–7</span><span class="tut-score-pts">5 pts</span></div>
+        <div class="tut-score-tile"><span class="tut-score-rank">8–K</span><span class="tut-score-pts">10 pts</span></div>
+        <div class="tut-score-tile"><span class="tut-score-rank">Ace</span><span class="tut-score-pts">20 pts</span></div>
+        <div class="tut-score-tile"><span class="tut-score-rank">Joker</span><span class="tut-score-pts">50 pts</span></div>
+      </div>
+    `,
+    chips: ['💾 Auto-saves + Save Codes in ⚙️', '🎚 Speed sliders & full rules in ⚙️']
   }
 ];
 
@@ -118,9 +237,11 @@ function startNewMatch() {
   clearAnimLayer();
   closeAllModals();
   closeHeaderMenu(false);
+  clearPendingTurnState();
 
   state.tutorialOpen = false;
   state.modalPaused = false;
+  document.getElementById('app')?.classList.remove('is-paused');
   state.tutorialStep = 0;
   renderTutorialOverlay(TUTORIAL_STEPS);
 
@@ -154,6 +275,7 @@ function startRound() {
   nextSession();
   cleanupDrag();
   clearAnimLayer();
+  clearPendingTurnState();
 
   const roundDef = ROUNDS[state.roundIdx];
   state.stock = createDeck(state.decksInPlay, allocCardId);
@@ -208,7 +330,7 @@ function startRound() {
 }
 
 async function flipToBegin() {
-  if (state.phase !== 'PRE_ROUND') return;
+  if (isGamePaused() || state.phase !== 'PRE_ROUND') return;
   const session = state.sessionId;
   const roundDef = ROUNDS[state.roundIdx];
   state.phase = 'ANIMATING';
@@ -296,7 +418,7 @@ function refreshAIWantBuyers() {
 function flashBuyDenied(aiIdx, card, session, reason = 'claimed') {
   const ai = state.players[aiIdx];
   if (state.buyDeniedTimerId) {
-    clearTimeout(state.buyDeniedTimerId);
+    cancelTimer(state.buyDeniedTimerId);
     state.buyDeniedTimerId = null;
   }
   state.buyDeniedText = 'DENIED!';
@@ -358,20 +480,23 @@ function openPostDiscardBuyWindow(discarderIdx, nextIdx, discCard, session = sta
     durationMs,
     deadline: Date.now() + durationMs,
     session,
-    timerId: null
+    timerId: null,
+    pausedRemainingMs: null,
+    onTimeout: null
+  };
+  race.onTimeout = () => {
+    if (!isSessionActive(session) || race.resolved) return;
+    race.resolved = true;
+    state.buyRace = null;
+    state.humanPassedBuyCardId = discCard.id;
+    advanceTurn(session);
   };
   state.buyRace = race;
 
   setTicker(`${state.players[discarderIdx].name} discarded ${cardText(discCard)} — tap BUY fast!`, true);
   renderAll();
 
-  race.timerId = scheduleTimer(() => {
-    if (!isSessionActive(session) || race.resolved) return;
-    race.resolved = true;
-    state.buyRace = null;
-    state.humanPassedBuyCardId = discCard.id;
-    advanceTurn(session);
-  }, durationMs, session);
+  race.timerId = scheduleTimer(race.onTimeout, durationMs, session);
 }
 
 async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.sessionId) {
@@ -380,7 +505,7 @@ async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.
 
   if (!passedCard || state.discard.length === 0) {
     state.humanPassedBuyCardId = null;
-    finishDrawAndProceed(activePlayerIdx, session);
+    completeAIStockDraw(activePlayerIdx, session);
     return;
   }
 
@@ -397,7 +522,7 @@ async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.
   }
 
   if (queue.length === 0) {
-    finishDrawAndProceed(activePlayerIdx, session);
+    completeAIStockDraw(activePlayerIdx, session);
     return;
   }
 
@@ -421,12 +546,12 @@ async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.
     if (interestedAIs.length > 0) {
       state.phase = 'BUYING';
       renderAll();
-      await sleep(Math.round(520 * settings.animPace));
+      await sleep(Math.round(520 * settings.animPace), session);
       if (!isSessionActive(session)) return;
       await executeBuy(interestedAIs[0].idx, session);
       if (!isSessionActive(session)) return;
     }
-    finishDrawAndProceed(activePlayerIdx, session);
+    completeAIStockDraw(activePlayerIdx, session);
     return;
   }
 
@@ -445,14 +570,11 @@ async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.
     interestedAIs,
     humanEligible: true,
     resolved: false,
-    timerId: null
+    timerId: null,
+    pausedRemainingMs: null,
+    onTimeout: null
   };
-  state.buyRace = race;
-
-  setTicker(`${state.players[activePlayerIdx].name} passed ${cardText(passedCard)} — tap BUY fast!`, true);
-  renderAll();
-
-  race.timerId = scheduleTimer(async () => {
+  race.onTimeout = async () => {
     if (!isSessionActive(session) || race.resolved) return;
     race.resolved = true;
     state.buyRace = null;
@@ -460,11 +582,18 @@ async function triggerBuyingWindow(activePlayerIdx, passedCard, session = state.
       await executeBuy(race.interestedAIs[0].idx, session);
       if (!isSessionActive(session)) return;
     }
-    finishDrawAndProceed(activePlayerIdx, session);
-  }, durationMs, session);
+    completeAIStockDraw(activePlayerIdx, session);
+  };
+  state.buyRace = race;
+
+  setTicker(`${state.players[activePlayerIdx].name} passed ${cardText(passedCard)} — tap BUY fast!`, true);
+  renderAll();
+
+  race.timerId = scheduleTimer(race.onTimeout, durationMs, session);
 }
 
 async function handleHumanBuyClick() {
+  if (isGamePaused()) return;
   const topDiscard = state.discard[state.discard.length - 1];
   if ((!state.buyRace || state.buyRace.resolved) && topDiscard && topDiscard.discardedBy === 0) {
     showToast("You can't buy a card you discarded!", true);
@@ -475,9 +604,10 @@ async function handleHumanBuyClick() {
 
   race.resolved = true;
   if (race.timerId) {
-    clearTimeout(race.timerId);
+    cancelTimer(race.timerId);
     race.timerId = null;
   }
+  race.pausedRemainingMs = null;
   state.buyRace = null;
 
   if (race.mode === 'post_discard') {
@@ -503,18 +633,18 @@ async function handleHumanBuyClick() {
     return;
   }
 
-  const vetoAI = race.interestedAIs.find(entry => entry.aheadOfHuman || entry.gain >= 52);
+  const vetoAI = race.interestedAIs.find(entry => entry.aheadOfHuman);
   if (vetoAI) {
     flashBuyDenied(vetoAI.idx, race.passedCard, race.session);
     await executeBuy(vetoAI.idx, race.session);
     if (!isSessionActive(race.session)) return;
-    finishDrawAndProceed(race.activePlayerIdx, race.session);
+    completeAIStockDraw(race.activePlayerIdx, race.session);
     return;
   }
 
   await executeBuy(0, race.session);
   if (!isSessionActive(race.session)) return;
-  finishDrawAndProceed(race.activePlayerIdx, race.session);
+  completeAIStockDraw(race.activePlayerIdx, race.session);
 }
 
 async function executeBuy(buyerIdx, session) {
@@ -595,7 +725,7 @@ function finishDrawAndProceed(activeIdx, session = state.sessionId) {
 /* -------------------- HUMAN ACTIONS & COORDINATE-ACCURATE ANIMATIONS -------------------- */
 
 async function drawStockToHuman(insertIdx = -1) {
-  if (state.turnIdx !== 0 || state.phase !== 'DRAW') return;
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'DRAW') return;
   const session = state.sessionId;
   state.phase = 'ANIMATING';
   state.aiWantBuyers = [];
@@ -652,7 +782,7 @@ async function drawStockToHuman(insertIdx = -1) {
 }
 
 async function drawDiscardToHuman(insertIdx = -1) {
-  if (state.turnIdx !== 0 || state.phase !== 'DRAW' || state.discard.length === 0) return;
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'DRAW' || state.discard.length === 0) return;
   const session = state.sessionId;
   state.phase = 'ANIMATING';
   state.aiWantBuyers = [];
@@ -756,7 +886,7 @@ function bounceJokerDiscard(msg = 'Taboo! Jokers cannot be discarded in Liverpoo
 }
 
 function discardCardFromHuman(cardId, fromSlotIdx = -1) {
-  if (state.turnIdx !== 0 || state.phase !== 'PLAY') return;
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY') return;
   const human = state.players[0];
   let card = null;
 
@@ -806,6 +936,7 @@ function discardCardFromHuman(cardId, fromSlotIdx = -1) {
   card.discardedBy = 0;
   state.discard.push(card);
   recordSeenCard(card);
+  clearPendingTurnState();
 
   const remainingTotal = human.hand.length + state.stagingSlots.reduce((sum, s) => sum + s.cards.length, 0);
   if (remainingTotal === 0) {
@@ -819,6 +950,7 @@ function discardCardFromHuman(cardId, fromSlotIdx = -1) {
 /* -------------------- CONTRACT STAGING, SPLIT RUNS & MANUAL CONFIRM -------------------- */
 
 function handleSplitRunClick() {
+  if (isGamePaused()) return;
   const human = state.players[0];
   const roundDef = ROUNDS[state.roundIdx];
   if (!human || human.isDown || !roundDef || roundDef.runs < 2 || state.phase === 'ROUND_END') return;
@@ -866,7 +998,220 @@ function handleSplitRunClick() {
   autoSaveGame();
 }
 
+function clonePlain(val) {
+  return JSON.parse(JSON.stringify(val));
+}
+
+function captureTurnBaseSnapshot() {
+  return {
+    humanHand: clonePlain(state.players[0].hand),
+    humanIsDown: Boolean(state.players[0].isDown),
+    stagingSlots: clonePlain(state.stagingSlots),
+    tableMelds: clonePlain(state.tableMelds),
+    seenCards: clonePlain(state.seenCards),
+    playerPicked: clonePlain(state.playerPicked),
+    meldIdCounter: Number(state.meldIdCounter || 1),
+    newCardIds: Array.from(state.newCardIds)
+  };
+}
+
+function ensureTurnBaseSnapshot() {
+  if (!state.turnBaseSnapshot) {
+    state.turnBaseSnapshot = captureTurnBaseSnapshot();
+  }
+}
+
+function applyReplayableActions(base, actions) {
+  if (!base) return null;
+  const work = {
+    hand: clonePlain(base.humanHand || []),
+    isDown: Boolean(base.humanIsDown),
+    stagingSlots: clonePlain(base.stagingSlots || []),
+    tableMelds: clonePlain(base.tableMelds || []),
+    seenCards: clonePlain(base.seenCards || []),
+    playerPicked: clonePlain(base.playerPicked || [[], [], [], []]),
+    meldIdCounter: Number(base.meldIdCounter || 1),
+    newCardIds: new Set(base.newCardIds || []),
+    pendingPlayCardIds: new Set(),
+    pendingSwapMeldSlots: [],
+    pendingContractDown: false
+  };
+
+  const recordSeenInWork = (c) => {
+    if (c && !work.seenCards.some(x => x.id === c.id)) {
+      work.seenCards.push(c);
+    }
+  };
+
+  for (const act of actions) {
+    if (!act || !act.type) return null;
+
+    if (act.type === 'commit_contract') {
+      if (work.isDown) return null;
+      if (ROUNDS[state.roundIdx]?.mustGoOut && work.hand.length > 0) return null;
+      const validated = [];
+      for (const slot of work.stagingSlots) {
+        const v = slot.type === 'set' ? validateSet(slot.cards) : validateRun(slot.cards);
+        if (!v) return null;
+        validated.push(v);
+      }
+      if (findDuplicateSetRanks(validated).size > 0) return null;
+      const adjIdxs = findAdjacentSameSuitRunIndices(validated);
+      for (const slot of work.stagingSlots) slot.cards = [];
+      for (let i = 0; i < validated.length; i++) {
+        const m = validated[i];
+        work.tableMelds.push({
+          id: work.meldIdCounter++,
+          ownerIdx: 0,
+          type: m.type,
+          cards: m.cards,
+          slots: m.slots || null,
+          isSplit: adjIdxs.has(i)
+        });
+        m.cards.forEach(recordSeenInWork);
+      }
+      work.isDown = true;
+      work.pendingContractDown = true;
+      work.playerPicked[0] = [];
+    } else if (act.type === 'layoff') {
+      if (!work.isDown) return null;
+      const cIdx = work.hand.findIndex(c => c.id === act.cardId);
+      const meld = work.tableMelds.find(m => m.id === act.meldId);
+      if (cIdx === -1 || !meld) return null;
+      const card = work.hand[cIdx];
+      const updated = extendMeld(meld, card, act.preferEnd || 'high');
+      if (!updated) return null;
+      meld.cards = updated.cards;
+      meld.slots = updated.slots || null;
+      work.hand.splice(cIdx, 1);
+      work.newCardIds.delete(card.id);
+      recordSeenInWork(card);
+      work.pendingPlayCardIds.add(card.id);
+    } else if (act.type === 'swap_joker') {
+      if (!work.isDown) return null;
+      const cIdx = work.hand.findIndex(c => c.id === act.cardId);
+      const meld = work.tableMelds.find(m => m.id === act.meldId);
+      if (cIdx === -1 || !meld) return null;
+      const card = work.hand[cIdx];
+      const swapIdx = canSwapJokerInMeld(card, meld);
+      if (swapIdx === -1) return null;
+      const claimedJoker = meld.slots[swapIdx].card;
+      meld.slots[swapIdx].card = card;
+      meld.cards = meld.slots.map(s => s.card);
+      work.hand.splice(cIdx, 1, claimedJoker);
+      work.newCardIds.delete(card.id);
+      work.newCardIds.add(claimedJoker.id);
+      recordSeenInWork(card);
+      work.pendingSwapMeldSlots.push({ meldId: meld.id, cardId: card.id });
+    } else {
+      return null;
+    }
+  }
+
+  return work;
+}
+
+function commitReplayedState(replayed, nextActions) {
+  if (!replayed) return false;
+  const human = state.players[0];
+  if (state.sortMode) {
+    human.hand = replayed.hand;
+    applyActiveSort();
+  } else {
+    const currentIds = new Set(human.hand.map(c => c.id));
+    const replayedMap = new Map(replayed.hand.map(c => [c.id, c]));
+    const kept = human.hand.filter(c => replayedMap.has(c.id)).map(c => replayedMap.get(c.id));
+    const added = replayed.hand.filter(c => !currentIds.has(c.id));
+    human.hand = [...kept, ...added];
+  }
+
+  human.isDown = replayed.isDown;
+  state.stagingSlots = replayed.stagingSlots;
+  state.tableMelds = replayed.tableMelds;
+  state.seenCards = replayed.seenCards;
+  state.playerPicked = replayed.playerPicked;
+  state.meldIdCounter = replayed.meldIdCounter;
+  state.newCardIds = replayed.newCardIds;
+  state.pendingPlayCardIds = replayed.pendingPlayCardIds;
+  state.pendingSwapMeldSlots = replayed.pendingSwapMeldSlots;
+  state.pendingContractDown = replayed.pendingContractDown;
+  state.turnActions = nextActions;
+  if (nextActions.length === 0) {
+    state.turnBaseSnapshot = null;
+  }
+  return true;
+}
+
+function undoLastTurnPlay() {
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY' || !hasPendingTurnPlays()) return;
+  const nextActions = state.turnActions.slice(0, -1);
+  const replayed = applyReplayableActions(state.turnBaseSnapshot, nextActions);
+  if (!commitReplayedState(replayed, nextActions)) return;
+  setTicker('Undid last play — finish playing or drag a card to Discard to end turn.');
+  renderAll();
+  showToast('Undid last play.');
+  autoSaveGame();
+}
+
+function flipPendingRunJoker(meldId, cardId) {
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY' || !state.turnBaseSnapshot) return;
+  const targetIdx = state.turnActions.findIndex(
+    a => a.type === 'layoff' && a.meldId === meldId && a.cardId === cardId
+  );
+  if (targetIdx === -1) return;
+
+  const candidate = state.turnActions.map((a, idx) => (
+    idx === targetIdx ? { ...a, preferEnd: a.preferEnd === 'low' ? 'high' : 'low' } : a
+  ));
+  const replayed = applyReplayableActions(state.turnBaseSnapshot, candidate);
+  if (!replayed) {
+    showToast('Undo later cards on this run first before moving this Joker.', true);
+    return;
+  }
+  commitReplayedState(replayed, candidate);
+  renderAll();
+
+  const updatedMeld = state.tableMelds.find(m => m.id === meldId);
+  const slot = updatedMeld?.slots?.find(s => s.card.id === cardId);
+  if (slot) {
+    const label = `${RANK_LABEL[slot.rank]}${SUIT_SYM[slot.suit]}`;
+    showToast(`Moved Joker to ${label}!`);
+    setTicker(`Joker now represents ${label} — drag to Discard when ready.`);
+  }
+  autoSaveGame();
+}
+
+function retractPendingCard(meldId, cardId) {
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY' || !state.turnBaseSnapshot) return;
+  let targetIdx = -1;
+  for (let i = state.turnActions.length - 1; i >= 0; i--) {
+    const a = state.turnActions[i];
+    if ((a.type === 'layoff' || a.type === 'swap_joker') && a.meldId === meldId && a.cardId === cardId) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx === -1) return;
+  if (targetIdx === state.turnActions.length - 1) {
+    undoLastTurnPlay();
+    return;
+  }
+
+  const candidate = state.turnActions.filter((_, idx) => idx !== targetIdx);
+  const replayed = applyReplayableActions(state.turnBaseSnapshot, candidate);
+  if (!replayed) {
+    showToast('Undo dependent plays first before taking this card back.', true);
+    return;
+  }
+  commitReplayedState(replayed, candidate);
+  renderAll();
+  showToast('Returned card to hand.');
+  setTicker('Returned card to hand — finish playing or drag to Discard.');
+  autoSaveGame();
+}
+
 async function commitStagedContract() {
+  if (isGamePaused()) return;
   const human = state.players[0];
   if (!human || human.isDown) return;
 
@@ -890,6 +1235,7 @@ async function commitStagedContract() {
     return;
   }
 
+  const roundDef = ROUNDS[state.roundIdx];
   const adjacentRunIdxs = findAdjacentSameSuitRunIndices(validated);
   if (adjacentRunIdxs.size > 0 && !state.splitRunDeclared) {
     showToast('Tap Split now to announce — must announce 1 turn prior!', true);
@@ -899,7 +1245,12 @@ async function commitStagedContract() {
     showToast('Split Run announced! Wait until your next turn to lay it down.', true);
     return;
   }
+  if (roundDef.mustGoOut && human.hand.length > 0) {
+    showToast('Round 7: You must play every card in your hand across all 3 runs to lay down!', true);
+    return;
+  }
 
+  ensureTurnBaseSnapshot();
   const session = state.sessionId;
   for (const slot of state.stagingSlots) slot.cards = [];
   for (let i = 0; i < validated.length; i++) {
@@ -916,12 +1267,15 @@ async function commitStagedContract() {
   }
   human.isDown = true;
   clearPlayerPicks(0);
+  state.turnActions.push({ type: 'commit_contract' });
+  state.pendingContractDown = true;
+
   if (adjacentRunIdxs.size > 0) {
-    showToast(`Split Run Declared! ${ROUNDS[state.roundIdx].name} Locked!`);
-    setTicker(`Split Run declared! You locked in ${ROUNDS[state.roundIdx].name}!`, true);
+    showToast(`Split Run staged — discard to lock it in!`);
+    setTicker(`Split Run down! Undo anytime before discarding.`, true);
   } else {
-    showToast(`Contract Locked! ${ROUNDS[state.roundIdx].name}!`);
-    setTicker(`You locked in ${ROUNDS[state.roundIdx].name}!`, true);
+    showToast(`${ROUNDS[state.roundIdx].name} down — discard to lock in!`);
+    setTicker(`You laid down ${ROUNDS[state.roundIdx].name}! Undo anytime before discarding.`, true);
   }
   renderAll();
   autoSaveGame();
@@ -974,8 +1328,8 @@ function applyContract(playerIdx, melds) {
 
 /* -------------------- LAYING OFF & JOKER SWAPPING -------------------- */
 
-async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
-  if (state.turnIdx !== 0 || state.phase !== 'PLAY' || !state.players[0].isDown) return;
+async function dropCardOnTableMeld(cardId, meldId, fromRect = null, preferredEnd = null) {
+  if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY' || !state.players[0].isDown) return;
   const session = state.sessionId;
   const human = state.players[0];
   const cIdx = human.hand.findIndex(c => c.id === cardId);
@@ -988,6 +1342,7 @@ async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
 
   const swapSlotIdx = canSwapJokerInMeld(card, meld);
   if (swapSlotIdx !== -1) {
+    ensureTurnBaseSnapshot();
     const claimedJoker = meld.slots[swapSlotIdx].card;
     meld.slots[swapSlotIdx].card = card;
     meld.cards = meld.slots.map(s => s.card);
@@ -997,8 +1352,10 @@ async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
     state.newCardIds.add(claimedJoker.id);
     state.animatingCardIds.add(claimedJoker.id);
     recordSeenCard(card);
+    state.turnActions.push({ type: 'swap_joker', meldId, cardId });
+    state.pendingSwapMeldSlots.push({ meldId, cardId });
     showToast(`Swapped ${cardText(card)} for a Joker!`);
-    setTicker(`You swapped ${cardText(card)} and claimed a Joker!`, true);
+    setTicker(`Swapped ${cardText(card)} for Joker — tap it or Undo before discarding.`, true);
     renderAll();
     autoSaveGame();
 
@@ -1016,14 +1373,29 @@ async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
     return;
   }
 
-  const updated = extendMeld(meld, card);
+  const effEnd = (meld.type === 'run' && card.isJoker)
+    ? (preferredEnd || chooseSmartJokerEnd(meld, human.hand))
+    : 'high';
+  const updated = extendMeld(meld, card, effEnd);
   if (updated) {
+    ensureTurnBaseSnapshot();
     meld.cards = updated.cards;
     meld.slots = updated.slots || null;
     human.hand.splice(cIdx, 1);
     state.newCardIds.delete(cardId);
     recordSeenCard(card);
-    setTicker(`You laid off ${cardText(card)}.`);
+    state.turnActions.push({ type: 'layoff', meldId, cardId, preferEnd: effEnd });
+    state.pendingPlayCardIds.add(cardId);
+
+    const flipOpt = (meld.type === 'run' && card.isJoker) ? getRunJokerEndOptions(meld, cardId) : null;
+    if (flipOpt) {
+      const curSlot = flipOpt.currentEnd === 'low' ? meld.slots[0] : meld.slots[meld.slots.length - 1];
+      const curLabel = `${RANK_LABEL[curSlot.rank]}${SUIT_SYM[curSlot.suit]}`;
+      const altLabel = `${RANK_LABEL[flipOpt.otherRank]}${SUIT_SYM[flipOpt.suit]}`;
+      setTicker(`Placed Joker as ${curLabel} — tap ⇄ ${altLabel} to switch ends or Undo before discarding.`, true);
+    } else {
+      setTicker(`You laid off ${cardText(card)}. Tap it or Undo to pull back before discarding.`);
+    }
     renderAll();
 
     if (fromRect && meldRect) {
@@ -1040,6 +1412,23 @@ async function dropCardOnTableMeld(cardId, meldId, fromRect = null) {
 
 /* -------------------- AI TURN EXECUTION -------------------- */
 
+async function completeAIStockDraw(idx, session = state.sessionId) {
+  if (!isSessionActive(session) || state.phase === 'ROUND_END') return;
+  const ai = state.players[idx];
+  if (!ai || ai.isHuman) return;
+
+  state.phase = 'ANIMATING';
+  setTicker(`${ai.name} draws from Stock...`);
+  showOppAction(idx, 'Drew Stock');
+  renderAll();
+  await animateCardFlight('stockSlot', idx, null, true, 860, { isAI: true });
+  if (!isSessionActive(session)) return;
+
+  const drawn = drawFromStock();
+  if (drawn) ai.hand.push(drawn);
+  finishDrawAndProceed(idx, session);
+}
+
 async function runAITurn(session = state.sessionId) {
   if (!isSessionActive(session) || state.phase === 'ROUND_END') return;
   const idx = state.turnIdx;
@@ -1055,18 +1444,7 @@ async function runAITurn(session = state.sessionId) {
   const topDiscard = state.discard[state.discard.length - 1];
 
   if (discardAlreadyBought) {
-    setTicker(`${ai.name} draws from Stock...`);
-    showOppAction(idx, 'Drew Stock');
-    await animateCardFlight('stockSlot', idx, null, true, 860, { isAI: true });
-    if (!isSessionActive(session)) return;
-
-    const drawn = drawFromStock();
-    if (drawn) ai.hand.push(drawn);
-    state.phase = 'PLAY';
-    renderAll();
-    await sleep(Math.round(520 * pace));
-    if (!isSessionActive(session)) return;
-    runAIPlayPhase(idx, session);
+    await completeAIStockDraw(idx, session);
     return;
   }
 
@@ -1082,20 +1460,11 @@ async function runAITurn(session = state.sessionId) {
     recordPlayerPick(idx, taken);
     state.phase = 'PLAY';
     renderAll();
-    await sleep(Math.round(650 * pace));
+    autoSaveGame();
+    await sleep(Math.round(650 * pace), session);
     if (!isSessionActive(session)) return;
     runAIPlayPhase(idx, session);
   } else {
-    setTicker(`${ai.name} draws from Stock...`);
-    showOppAction(idx, 'Drew Stock');
-    await animateCardFlight('stockSlot', idx, null, true, 860, { isAI: true });
-    if (!isSessionActive(session)) return;
-
-    const drawn = drawFromStock();
-    if (drawn) ai.hand.push(drawn);
-    renderAll();
-    await sleep(Math.round(520 * pace));
-    if (!isSessionActive(session)) return;
     triggerBuyingWindow(idx, topDiscard, session);
   }
 }
@@ -1248,6 +1617,7 @@ async function runAIPlayPhase(idx, session = state.sessionId) {
 function advanceTurn(session = state.sessionId) {
   if (!isSessionActive(session)) return;
   sweepOrphanDragGhosts();
+  clearPendingTurnState();
   state.turnIdx = (state.turnIdx + 1) % 4;
   state.phase = 'DRAW';
   const curPlayer = state.players[state.turnIdx];
@@ -1278,21 +1648,37 @@ function advanceTurn(session = state.sessionId) {
 /* -------------------- TUTORIAL CONTROLLER -------------------- */
 
 function openTutorial() {
+  if (state.tutorialOpen) return;
+  cleanupDrag();
   closeHeaderMenu(false);
+  ['settingsModal', 'scoreModal', 'rulesModal', 'discardModal', 'newGameModal', 'saveLoadModal'].forEach(closeModal);
+  if (state.phase !== 'ROUND_END') closeModal('roundEndModal');
+  if (state.modalPaused) state.modalPaused = false;
   pauseForTutorial();
   state.tutorialStep = 0;
   renderTutorialOverlay(TUTORIAL_STEPS);
+  document.getElementById('tutorialCard')?.focus({ preventScroll: true });
 }
 
-function closeTutorial() {
+function closeTutorial(restoreFocus = true) {
+  if (!state.tutorialOpen) return;
   resumeFromTutorial();
+  renderTutorialOverlay(TUTORIAL_STEPS);
+  if (restoreFocus) {
+    document.getElementById('btnHeaderMenu')?.focus({ preventScroll: true });
+  }
+}
+
+function jumpToTutorialStep(stepIdx) {
+  if (!state.tutorialOpen || !Number.isFinite(stepIdx)) return;
+  state.tutorialStep = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, stepIdx));
   renderTutorialOverlay(TUTORIAL_STEPS);
 }
 
 function stepTutorial(delta) {
   const next = state.tutorialStep + delta;
   if (next >= TUTORIAL_STEPS.length) {
-    closeTutorial();
+    closeTutorial(true);
     return;
   }
   state.tutorialStep = Math.max(0, next);
@@ -1303,6 +1689,7 @@ function stepTutorial(delta) {
 
 function endRound(winnerIdx) {
   state.phase = 'ROUND_END';
+  clearPendingTurnState();
   state.aiWantBuyers = [];
   state.buyRace = null;
   state.buyDeniedText = '';
@@ -1561,6 +1948,7 @@ function restoreSavedGame(rawSnapshot) {
 
   state.modalPaused = false;
   state.tutorialOpen = false;
+  document.getElementById('app')?.classList.remove('is-paused');
   state.tutorialStep = 0;
   renderTutorialOverlay(TUTORIAL_STEPS);
 
@@ -1589,6 +1977,11 @@ function restoreSavedGame(rawSnapshot) {
   state.discardBoughtForTurn = snapshot.discardBoughtForTurn;
   state.humanPassedBuyCardId = snapshot.humanPassedBuyCardId;
   state.forcedTakeDiscardForIdx = snapshot.forcedTakeDiscardForIdx;
+  state.turnBaseSnapshot = snapshot.turnBaseSnapshot || null;
+  state.turnActions = Array.isArray(snapshot.turnActions) ? snapshot.turnActions : [];
+  state.pendingPlayCardIds = new Set(snapshot.pendingPlayCardIds || []);
+  state.pendingSwapMeldSlots = Array.isArray(snapshot.pendingSwapMeldSlots) ? snapshot.pendingSwapMeldSlots : [];
+  state.pendingContractDown = Boolean(snapshot.pendingContractDown);
 
   const session = state.sessionId;
   const roundDef = ROUNDS[state.roundIdx];
@@ -1728,6 +2121,7 @@ function bindUIEvents() {
 
   document.getElementById('btnDiscardHistory')?.addEventListener('click', openDiscardHistory);
   document.getElementById('btnFlipBegin')?.addEventListener('click', flipToBegin);
+  document.getElementById('btnUndoPlay')?.addEventListener('click', undoLastTurnPlay);
   document.getElementById('btnSplitRun')?.addEventListener('click', handleSplitRunClick);
   document.getElementById('btnLayDown')?.addEventListener('click', commitStagedContract);
   document.getElementById('btnBuyRace')?.addEventListener('click', handleHumanBuyClick);
@@ -1739,7 +2133,25 @@ function bindUIEvents() {
   document.getElementById('btnTutorial')?.addEventListener('click', openTutorial);
   document.getElementById('btnTutorialPrev')?.addEventListener('click', () => stepTutorial(-1));
   document.getElementById('btnTutorialNext')?.addEventListener('click', () => stepTutorial(1));
-  document.getElementById('btnTutorialClose')?.addEventListener('click', closeTutorial);
+  document.getElementById('btnTutorialClose')?.addEventListener('click', () => closeTutorial(true));
+  document.getElementById('tutDots')?.addEventListener('click', e => {
+    const dot = e.target.closest('.tut-dot');
+    if (dot) jumpToTutorialStep(Number(dot.dataset.tutStep));
+  });
+
+  document.addEventListener('keydown', e => {
+    if (!state.tutorialOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeTutorial(true);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stepTutorial(1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (state.tutorialStep > 0) stepTutorial(-1);
+    }
+  });
 
   document.getElementById('sliderBuySpeed')?.addEventListener('input', e => {
     settings.aiBuyDelayMs = Number(e.target.value);
@@ -1756,10 +2168,15 @@ function bindUIEvents() {
     if (document.hidden) autoSaveGame();
   });
   window.addEventListener('pagehide', autoSaveGame);
-  window.addEventListener('resize', renderHandOnly);
+  window.addEventListener('resize', () => {
+    renderHandOnly();
+    fitTableMelds();
+    if (state.tutorialOpen) positionTutorialOverlay(TUTORIAL_STEPS);
+  });
 }
 
 function boot() {
+  setPauseStateListener(() => renderBuyButton());
   syncSettingsUI();
   bindUIEvents();
   initDragEngine({
@@ -1769,6 +2186,8 @@ function boot() {
     returnStagedCardWithAnim,
     discardCardFromHuman,
     dropCardOnTableMeld,
+    flipPendingRunJoker,
+    retractPendingCard,
     saveProgress: autoSaveGame
   });
 

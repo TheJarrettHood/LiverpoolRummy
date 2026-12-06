@@ -112,6 +112,10 @@ export function aiShouldTakeDiscard(player, topCard, ctx = state) {
     return ctx.tableMelds.some(m => canLayOffOnMeld(topCard, m) || canSwapJokerInMeld(topCard, m) !== -1);
   }
 
+  if (roundDef.mustGoOut && findBestContract([...player.hand, topCard], roundDef)) {
+    return true;
+  }
+
   const baseQ = evaluateHandQuality(player.hand, roundDef, ctx.seenCards, decks);
   const newQ = evaluateHandQuality([...player.hand, topCard], roundDef, ctx.seenCards, decks);
   return (newQ - baseQ) >= 22;

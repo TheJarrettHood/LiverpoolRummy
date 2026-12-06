@@ -186,7 +186,7 @@ export function validateRun(cards, options = {}) {
  * Extends a table meld while strictly locking existing run Joker ranks in place.
  * A natural card matching a locked Joker rank cannot slide the Joker — it can only swap.
  */
-export function extendMeld(meld, card) {
+export function extendMeld(meld, card, preferredEnd = 'high') {
   if (meld.type === 'set') {
     return validateSet([...meld.cards, card]);
   }
@@ -202,15 +202,21 @@ export function extendMeld(meld, card) {
     const jokers = slots.length - naturals;
     if (jokers + 1 > naturals) return null;
 
-    if (endVal < 14) {
-      const nextVal = endVal + 1;
-      const newSlots = [...slots, { val: nextVal, rank: nextVal === 14 ? 1 : nextVal, suit, card }];
-      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
-    }
-    if (startVal > 1) {
-      const prevVal = startVal - 1;
-      const newSlots = [{ val: prevVal, rank: prevVal, suit, card }, ...slots];
-      return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+    const canHigh = endVal < 14;
+    const canLow = startVal > 1;
+    const tryOrder = preferredEnd === 'low' ? ['low', 'high'] : ['high', 'low'];
+
+    for (const end of tryOrder) {
+      if (end === 'high' && canHigh) {
+        const nextVal = endVal + 1;
+        const newSlots = [...slots, { val: nextVal, rank: nextVal === 14 ? 1 : nextVal, suit, card }];
+        return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+      }
+      if (end === 'low' && canLow) {
+        const prevVal = startVal - 1;
+        const newSlots = [{ val: prevVal, rank: prevVal, suit, card }, ...slots];
+        return { type: 'run', suit, slots: newSlots, cards: newSlots.map(s => s.card) };
+      }
     }
     return null;
   }
@@ -235,6 +241,59 @@ export function extendMeld(meld, card) {
   }
 
   return null;
+}
+
+export function getRunJokerEndOptions(meld, cardId) {
+  if (!meld || meld.type !== 'run' || !meld.slots || meld.slots.length === 0) return null;
+  const first = meld.slots[0];
+  const last = meld.slots[meld.slots.length - 1];
+
+  if (last.card.id === cardId && last.card.isJoker && first.val > 1) {
+    return {
+      currentEnd: 'high',
+      otherEnd: 'low',
+      otherVal: first.val - 1,
+      otherRank: first.val - 1,
+      suit: first.suit
+    };
+  }
+  if (first.card.id === cardId && first.card.isJoker && last.val < 14) {
+    const nextVal = last.val + 1;
+    return {
+      currentEnd: 'low',
+      otherEnd: 'high',
+      otherVal: nextVal,
+      otherRank: nextVal === 14 ? 1 : nextVal,
+      suit: first.suit
+    };
+  }
+  return null;
+}
+
+export function chooseSmartJokerEnd(meld, hand = []) {
+  if (!meld || meld.type !== 'run' || !meld.slots || meld.slots.length === 0) return 'high';
+  const startVal = meld.slots[0].val;
+  const endVal = meld.slots[meld.slots.length - 1].val;
+  const suit = meld.slots[0].suit;
+
+  if (startVal <= 1) return 'high';
+  if (endVal >= 14) return 'low';
+
+  const highNextRank = (endVal + 1) === 14 ? 1 : (endVal + 1);
+  const lowPrevRank = startVal - 1;
+
+  const hasHighDirect = hand.some(c => !c.isJoker && c.suit === suit && c.rank === highNextRank);
+  const hasLowDirect = hand.some(c => !c.isJoker && c.suit === suit && c.rank === lowPrevRank);
+
+  if (hasHighDirect && !hasLowDirect) return 'low';
+  if (hasLowDirect && !hasHighDirect) return 'high';
+
+  const hasLowBridge = startVal - 2 >= 1 && hand.some(c => !c.isJoker && c.suit === suit && c.rank === startVal - 2);
+  const highBridgeRank = (endVal + 2) === 14 ? 1 : (endVal + 2);
+  const hasHighBridge = endVal + 2 <= 14 && hand.some(c => !c.isJoker && c.suit === suit && c.rank === highBridgeRank);
+
+  if (hasLowBridge && !hasHighBridge) return 'low';
+  return 'high';
 }
 
 export function canLayOffOnMeld(card, meld) {

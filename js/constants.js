@@ -5,7 +5,7 @@ export const ROUNDS = [
   { num: 4, name: '3 Sets',        sets: 3, runs: 0, deal: 10 },
   { num: 5, name: '2 Sets, 1 Run', sets: 2, runs: 1, deal: 12 },
   { num: 6, name: '1 Set, 2 Runs', sets: 1, runs: 2, deal: 12 },
-  { num: 7, name: '3 Runs',        sets: 0, runs: 3, deal: 12 }
+  { num: 7, name: '3 Runs',        sets: 0, runs: 3, deal: 12, mustGoOut: true }
 ];
 
 export const SUITS = ['H', 'D', 'C', 'S'];

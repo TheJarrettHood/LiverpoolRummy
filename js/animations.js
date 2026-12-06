@@ -1,4 +1,4 @@
-import { scheduleTimer, settings } from './state.js';
+import { state, isSessionActive, waitUntilUnpaused, scheduleTimer, settings } from './state.js';
 import { renderCardHTML } from './ui.js';
 
 export function getTargetElement(target) {
@@ -31,13 +31,18 @@ export function getValidRect(target) {
 
 export function animateCardFlight(fromTarget, toTarget, card, faceDown = false, duration = 480, options = {}) {
   return new Promise(resolve => {
+    const session = state.sessionId;
+    const finishAndResolve = () => waitUntilUnpaused(session).then(() => {
+      if (isSessionActive(session)) resolve();
+    });
+
     const appEl = document.getElementById('app');
     const layer = document.getElementById('animLayer');
     const fRect = getValidRect(fromTarget);
     const tRect = getValidRect(toTarget);
 
     if (!appEl || !layer || !fRect || !tRect) {
-      resolve();
+      finishAndResolve();
       return;
     }
 
@@ -87,7 +92,7 @@ export function animateCardFlight(fromTarget, toTarget, card, faceDown = false, 
       } catch {
         // Ignore DOM removal errors
       }
-      resolve();
+      finishAndResolve();
     };
 
     try {
@@ -141,7 +146,7 @@ export function showOppAction(playerIdx, text, variant = '') {
   layer.appendChild(pill);
   scheduleTimer(() => {
     if (pill.parentNode) pill.remove();
-  }, durMs + 60);
+  }, durMs + 60, state.sessionId);
 }
 
 export function clearAnimLayer() {

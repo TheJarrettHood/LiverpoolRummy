@@ -1,5 +1,5 @@
 import { ROUNDS, SUIT_SYM, RANK_LABEL } from './constants.js';
-import { state, drag, settings, isHumanSplitReady, loadGameFromStorage } from './state.js';
+import { state, drag, settings, isGamePaused, isHumanSplitReady, hasPendingTurnPlays, loadGameFromStorage } from './state.js';
 import {
   cardText,
   handPoints,
@@ -9,7 +9,8 @@ import {
   findAdjacentSameSuitRunIndices,
   splitRunCards,
   canLayOffOnMeld,
-  canSwapJokerInMeld
+  canSwapJokerInMeld,
+  getRunJokerEndOptions
 } from './rules.js';
 
 let toastTimer = null;
@@ -46,7 +47,7 @@ export function closeAllModals() {
   });
 }
 
-export function renderCardHTML(card, size = 'md', extraClass = '', runSlot = null) {
+export function renderCardHTML(card, size = 'md', extraClass = '', runSlot = null, attrs = '') {
   if (!card) return '';
   const colorCls = card.isJoker ? 'joker' : (card.suit === 'H' || card.suit === 'D' ? 'red' : 'black');
   const rankTxt = card.isJoker ? 'JK' : RANK_LABEL[card.rank];
@@ -55,14 +56,35 @@ export function renderCardHTML(card, size = 'md', extraClass = '', runSlot = nul
     ? `<div class="joker-rep">${RANK_LABEL[runSlot.rank]}${SUIT_SYM[runSlot.suit]}</div>`
     : '';
   const bottomRight = jokerRep || `<span class="corner bottom-right" aria-hidden="true">${rankTxt}</span>`;
+  const attrStr = attrs ? ` ${attrs}` : '';
+  let topLeftHTML = `<span class="corner top-left">${rankTxt}</span>`;
+  if (size === 'mini') {
+    topLeftHTML = card.isJoker
+      ? `<span class="corner top-left stacked-index joker-index"><span class="idx-front">JK</span><span class="idx-j" aria-hidden="true">J</span><span class="idx-k" aria-hidden="true">K</span></span>`
+      : `<span class="corner top-left stacked-index"><span class="idx-rank">${rankTxt}</span><span class="idx-suit" aria-hidden="true">${suitTxt}&#xFE0E;</span></span>`;
+  }
 
   return `
-    <div class="pcard ${size} ${colorCls} ${extraClass}">
-      <span class="corner top-left">${rankTxt}</span>
+    <div class="pcard ${size} ${colorCls} ${extraClass}"${attrStr}>
+      ${topLeftHTML}
       <span class="center-suit" aria-hidden="true">${suitTxt}</span>
       ${bottomRight}
     </div>
   `;
+}
+
+export function fitTableMelds() {
+  const meldsEl = document.getElementById('meldsContainer');
+  if (!meldsEl) return;
+  meldsEl.classList.remove('condensed', 'ultra-condensed');
+  if (!meldsEl.querySelector('.table-meld')) return;
+  if (meldsEl.clientHeight <= 0) return;
+  if (meldsEl.scrollHeight > meldsEl.clientHeight + 2) {
+    meldsEl.classList.add('condensed');
+    if (meldsEl.scrollHeight > meldsEl.clientHeight + 2) {
+      meldsEl.classList.add('ultra-condensed');
+    }
+  }
 }
 
 export function openDiscardHistory() {
@@ -103,16 +125,21 @@ export function renderBuyButton() {
 
   const race = state.buyRace;
   if (race && !race.resolved && race.humanEligible) {
-    const remainingMs = Math.max(80, race.deadline - Date.now());
+    const paused = isGamePaused() || race.pausedRemainingMs != null;
+    const remainingMs = race.pausedRemainingMs != null
+      ? race.pausedRemainingMs
+      : Math.max(80, race.deadline - Date.now());
     const pct = Math.max(0, Math.min(100, (remainingMs / race.durationMs) * 100));
-    btn.disabled = false;
+    btn.disabled = paused;
     btn.classList.add('buy-active');
     labelEl.textContent = `BUY ${cardText(race.passedCard)}`;
     fillEl.style.transition = 'none';
     fillEl.style.width = `${pct.toFixed(1)}%`;
-    void fillEl.offsetWidth;
-    fillEl.style.transition = `width ${remainingMs}ms linear`;
-    fillEl.style.width = '0%';
+    if (!paused) {
+      void fillEl.offsetWidth;
+      fillEl.style.transition = `width ${remainingMs}ms linear`;
+      fillEl.style.width = '0%';
+    }
   } else {
     btn.disabled = true;
     labelEl.textContent = 'BUY';
@@ -147,35 +174,157 @@ export function syncSortButtonsUI() {
   }
 }
 
-export function renderTutorialOverlay(steps) {
-  document.querySelectorAll('.tutorial-spotlight').forEach(el => el.classList.remove('tutorial-spotlight'));
+export function positionTutorialOverlay(steps) {
+  if (!state.tutorialOpen || !steps || steps.length === 0) return;
+  const appEl = document.getElementById('app');
   const overlay = document.getElementById('tutorialOverlay');
+  const cutout = document.getElementById('tutorialCutout');
+  const card = document.getElementById('tutorialCard');
+  const caret = document.getElementById('tutorialCaret');
+  if (!appEl || !overlay || !cutout || !card || !caret) return;
+
+  const idx = Math.max(0, Math.min(steps.length - 1, state.tutorialStep));
+  const step = steps[idx];
+  const appRect = appEl.getBoundingClientRect();
+
+  let targetEl = null;
+  let targetRect = null;
+  if (step.target) {
+    const selectors = step.target.split(',').map(s => s.trim());
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el && !el.hidden && !el.closest('[hidden]')) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          targetEl = el;
+          targetRect = r;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!targetEl || !targetRect) {
+    overlay.classList.add('no-cutout');
+    cutout.hidden = true;
+    caret.hidden = true;
+    card.style.top = '';
+    return;
+  }
+
+  overlay.classList.remove('no-cutout');
+  const pad = step.pad ?? 6;
+  const cutLeft = Math.max(4, targetRect.left - appRect.left - pad);
+  const cutTop = Math.max(4, targetRect.top - appRect.top - pad);
+  const cutRight = Math.min(appRect.width - 4, targetRect.right - appRect.left + pad);
+  const cutBottom = Math.min(appRect.height - 4, targetRect.bottom - appRect.top + pad);
+  const cutW = Math.max(24, cutRight - cutLeft);
+  const cutH = Math.max(24, cutBottom - cutTop);
+
+  cutout.hidden = false;
+  cutout.style.left = `${Math.round(cutLeft)}px`;
+  cutout.style.top = `${Math.round(cutTop)}px`;
+  cutout.style.width = `${Math.round(cutW)}px`;
+  cutout.style.height = `${Math.round(cutH)}px`;
+  cutout.style.borderRadius = step.radius || '12px';
+
+  const cardH = card.offsetHeight || 260;
+  const cardW = card.offsetWidth || Math.min(appRect.width - 24, 372);
+  const spaceAbove = cutTop - 12;
+  const spaceBelow = appRect.height - cutBottom - 12;
+
+  let cardTop;
+  let placeBelow = spaceBelow >= cardH + 10 || (spaceBelow >= spaceAbove && spaceAbove < cardH + 10);
+  if (placeBelow) {
+    cardTop = Math.max(10, Math.min(appRect.height - cardH - 10, cutBottom + 12));
+  } else {
+    cardTop = Math.max(10, cutTop - cardH - 12);
+  }
+  card.style.top = `${Math.round(cardTop)}px`;
+
+  const cardLeft = (appRect.width - cardW) / 2;
+  const targetCenterX = cutLeft + cutW / 2;
+  const caretLeft = Math.max(cardLeft + 22, Math.min(cardLeft + cardW - 22, targetCenterX));
+  caret.style.left = `${Math.round(caretLeft)}px`;
+
+  if (placeBelow && cardTop >= cutBottom - 2) {
+    caret.className = 'tutorial-caret caret-top';
+    caret.style.top = `${Math.round(cardTop - 6)}px`;
+    caret.hidden = false;
+  } else if (!placeBelow && cardTop + cardH <= cutTop + 2) {
+    caret.className = 'tutorial-caret caret-bottom';
+    caret.style.top = `${Math.round(cardTop + cardH - 6)}px`;
+    caret.hidden = false;
+  } else {
+    caret.hidden = true;
+  }
+}
+
+export function renderTutorialOverlay(steps) {
+  const overlay = document.getElementById('tutorialOverlay');
+  const cutout = document.getElementById('tutorialCutout');
+  const caret = document.getElementById('tutorialCaret');
   if (!overlay) return;
   if (!state.tutorialOpen || !steps || steps.length === 0) {
     overlay.hidden = true;
+    if (cutout) cutout.hidden = true;
+    if (caret) caret.hidden = true;
     return;
   }
   overlay.hidden = false;
   const idx = Math.max(0, Math.min(steps.length - 1, state.tutorialStep));
   const step = steps[idx];
-  document.getElementById('tutStepBadge').textContent = `Step ${idx + 1} / ${steps.length}`;
+  const isMidGame = state.phase !== 'PRE_ROUND' && state.phase !== 'ROUND_END';
+
+  document.getElementById('tutStepBadge').textContent = `${idx + 1} / ${steps.length}`;
+  const pausedBadge = document.getElementById('tutPausedBadge');
+  if (pausedBadge) pausedBadge.hidden = !isMidGame;
+
+  const dotsEl = document.getElementById('tutDots');
+  if (dotsEl) {
+    dotsEl.innerHTML = steps.map((s, i) => `
+      <button
+        type="button"
+        class="tut-dot ${i === idx ? 'active' : ''}"
+        data-tut-step="${i}"
+        role="tab"
+        aria-selected="${i === idx}"
+        aria-label="Step ${i + 1}: ${s.title}"
+      ></button>
+    `).join('');
+  }
+
   document.getElementById('tutTitle').textContent = step.title;
-  document.getElementById('tutBody').innerHTML = step.body;
+  const summaryEl = document.getElementById('tutSummary');
+  if (summaryEl) summaryEl.innerHTML = step.summary || '';
+
+  const visualEl = document.getElementById('tutVisual');
+  if (visualEl) {
+    visualEl.innerHTML = typeof step.renderVisual === 'function'
+      ? step.renderVisual(state)
+      : (step.visual || '');
+  }
+
+  const chipsEl = document.getElementById('tutChips');
+  if (chipsEl) {
+    const chips = step.chips || [];
+    chipsEl.innerHTML = chips.map(c => `<span class="tut-chip">${c}</span>`).join('');
+  }
 
   const prevBtn = document.getElementById('btnTutorialPrev');
   const nextBtn = document.getElementById('btnTutorialNext');
   if (prevBtn) prevBtn.disabled = idx === 0;
-  if (nextBtn) nextBtn.textContent = idx === steps.length - 1 ? 'Finish' : 'Next';
+  if (nextBtn) {
+    nextBtn.textContent = idx === steps.length - 1
+      ? (isMidGame ? 'Resume Game' : 'Got It!')
+      : 'Next →';
+  }
 
-  if (step.target) {
-    const selectors = step.target.split(',').map(s => s.trim());
-    for (const sel of selectors) {
-      const targetEl = document.querySelector(sel);
-      if (targetEl && !targetEl.hidden && !targetEl.closest('[hidden]')) {
-        targetEl.classList.add('tutorial-spotlight');
-        break;
-      }
-    }
+  positionTutorialOverlay(steps);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (state.tutorialOpen) positionTutorialOverlay(steps);
+    });
   }
 }
 
@@ -226,11 +375,44 @@ export function renderAll() {
   const draggingCard = (drag.started && (drag.source === 'hand' || drag.source === 'staging')) ? drag.card : null;
   const canInteractMelds = isHumanPlay && human.isDown && draggingCard;
 
+  const buildPendingMeldCardHTML = (m) => {
+    const renderMini = (c, runSlot = null) => {
+      const isPending = isHumanPlay && (
+        state.pendingPlayCardIds.has(c.id) ||
+        state.pendingSwapMeldSlots.some(x => x.meldId === m.id && x.cardId === c.id)
+      );
+      const extraClass = isPending ? 'pending-card' : '';
+      const attrs = isPending
+        ? `data-pending-card-id="${c.id}" data-meld-id="${m.id}" title="Tap to return to hand"`
+        : '';
+      return renderCardHTML(c, 'mini', extraClass, runSlot, attrs);
+    };
+    return m.type === 'run' && m.slots
+      ? m.slots.map(s => renderMini(s.card, s)).join('')
+      : m.cards.map(c => renderMini(c)).join('');
+  };
+
+  const buildPendingJokerFlipButtonHTML = (m) => {
+    if (!isHumanPlay || m.type !== 'run' || !m.slots) return '';
+    for (const s of m.slots) {
+      if (!s.card.isJoker || !state.pendingPlayCardIds.has(s.card.id)) continue;
+      const opt = getRunJokerEndOptions(m, s.card.id);
+      if (opt) {
+        const altLabel = `${RANK_LABEL[opt.otherRank]}${SUIT_SYM[opt.suit]}`;
+        return `<button type="button" class="meld-flip-btn" data-flip-meld-id="${m.id}" data-flip-card-id="${s.card.id}" title="Move pending Joker to ${opt.otherEnd} end (${altLabel})">⇄ ${altLabel}</button>`;
+      }
+    }
+    return '';
+  };
+
   const meldsEl = document.getElementById('meldsContainer');
   const prevScrollTop = meldsEl.scrollTop;
   const opponentMelds = state.tableMelds.filter(m => m.ownerIdx !== 0);
 
   if (opponentMelds.length === 0) {
+    const emptySub = roundDef.mustGoOut
+      ? `Round ${roundDef.num} requires <strong>${roundDef.name}</strong> using every card in your hand to win.`
+      : `Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.`;
     meldsEl.innerHTML = human.isDown
       ? `
         <div class="melds-empty">
@@ -241,7 +423,7 @@ export function renderAll() {
       : `
         <div class="melds-empty">
           <div>No contracts laid down yet.</div>
-          <div style="font-size:11px; opacity:0.8;">Round ${roundDef.num} requires <strong>${roundDef.name}</strong>.</div>
+          <div style="font-size:11px; opacity:0.8;">${emptySub}</div>
         </div>
       `;
   } else {
@@ -253,22 +435,22 @@ export function renderAll() {
       const tag = isSwap
         ? '<span class="meld-action-tag">SWAP JOKER</span>'
         : (isLay ? '<span class="meld-action-tag">+ LAY OFF</span>' : '');
-      const cardsHTML = m.type === 'run' && m.slots
-        ? m.slots.map(s => renderCardHTML(s.card, 'mini', '', s)).join('')
-        : m.cards.map(c => renderCardHTML(c, 'mini')).join('');
+      const flipHTML = (!isSwap && !isLay) ? buildPendingJokerFlipButtonHTML(m) : '';
+      const floatActions = (flipHTML || tag)
+        ? `<div class="meld-float-actions">${flipHTML}${tag}</div>`
+        : '';
+      const cardsHTML = buildPendingMeldCardHTML(m);
 
       return `
-        <div class="meld-group ${cls}" data-meld-id="${m.id}">
-          <div class="meld-meta">
-            <span>${state.players[m.ownerIdx].name} • ${m.type}</span>
-            ${tag}
-          </div>
+        <div class="meld-group table-meld ${cls}" data-meld-id="${m.id}" aria-label="${state.players[m.ownerIdx].name} ${m.type}">
+          ${floatActions}
           <div class="meld-cards">${cardsHTML}</div>
         </div>
       `;
     }).join('');
   }
   meldsEl.scrollTop = prevScrollTop;
+  fitTableMelds();
 
   // 4. Persistent Contract Builder Tray (Locks contract in place when down)
   const contractTray = document.getElementById('contractTray');
@@ -276,6 +458,11 @@ export function renderAll() {
   const lockedBadge = document.getElementById('contractLockedBadge');
   const layDownBtn = document.getElementById('btnLayDown');
   const splitBtn = document.getElementById('btnSplitRun');
+  const undoBtn = document.getElementById('btnUndoPlay');
+
+  if (undoBtn) {
+    undoBtn.hidden = !(isHumanPlay && hasPendingTurnPlays());
+  }
 
   if (contractTray && stagingContainer && layDownBtn) {
     contractTray.classList.toggle('is-down', human.isDown);
@@ -284,7 +471,14 @@ export function renderAll() {
     if (human.isDown) {
       if (splitBtn) splitBtn.hidden = true;
       layDownBtn.hidden = true;
-      if (lockedBadge) lockedBadge.hidden = false;
+      if (lockedBadge) {
+        lockedBadge.hidden = false;
+        lockedBadge.classList.toggle('pending-lock', state.pendingContractDown);
+        lockedBadge.textContent = state.pendingContractDown ? '🔓 PENDING' : '🔒 LOCKED';
+        lockedBadge.title = state.pendingContractDown
+          ? 'Uncommitted until you discard — tap Undo to take back'
+          : 'Contract locked in place';
+      }
 
       const humanMelds = state.tableMelds.filter(m => m.ownerIdx === 0);
       stagingContainer.dataset.slotCount = String(humanMelds.length || state.stagingSlots.length);
@@ -296,15 +490,16 @@ export function renderAll() {
         const isSwap = canInteractMelds && canSwapJokerInMeld(draggingCard, m) !== -1;
         const isLay = canInteractMelds && !isSwap && canLayOffOnMeld(draggingCard, m);
         const cls = isSwap ? 'can-swap' : (isLay ? 'can-layoff' : '');
-        const lockedText = m.isSplit ? '🔒 SPLIT' : '🔒 LOCKED';
+        const lockedText = state.pendingContractDown
+          ? (m.isSplit ? '🔓 SPLIT' : '🔓 PENDING')
+          : (m.isSplit ? '🔒 SPLIT' : '🔒 LOCKED');
+        const flipHTML = (!isSwap && !isLay) ? buildPendingJokerFlipButtonHTML(m) : '';
         const statusHTML = isSwap
           ? '<span class="meld-action-tag">SWAP JOKER</span>'
           : (isLay
               ? '<span class="meld-action-tag">+ LAY OFF</span>'
-              : `<span class="staging-status locked-status">${lockedText}</span>`);
-        const cardsHTML = m.type === 'run' && m.slots
-          ? m.slots.map(s => renderCardHTML(s.card, 'mini', '', s)).join('')
-          : m.cards.map(c => renderCardHTML(c, 'mini')).join('');
+              : `<div class="meld-meta-actions">${flipHTML}<span class="staging-status locked-status">${lockedText}</span></div>`);
+        const cardsHTML = buildPendingMeldCardHTML(m);
 
         return `
           <div class="staging-slot locked-meld meld-group ${cls}" data-meld-id="${m.id}">
@@ -396,26 +591,37 @@ export function renderAll() {
         `;
       }).join('');
 
-      const allSlotsValid = state.stagingSlots.length > 0
+      const mustEmptyHand = Boolean(roundDef.mustGoOut && human.hand.length > 0);
+      const slotsStructValid = state.stagingSlots.length > 0
         && validations.every(Boolean)
         && dupSetRanks.size === 0
         && (adjacentRunIdxs.size === 0 || splitReady);
+      const allSlotsValid = slotsStructValid && !mustEmptyHand;
 
       const canLayDown = isHumanPlay && !human.isDown && allSlotsValid;
       layDownBtn.disabled = !canLayDown;
       layDownBtn.classList.toggle('ready', canLayDown);
-      if (canLayDown) {
-        layDownBtn.title = 'Confirm and lock your contract';
-      } else if (dupSetRanks.size > 0) {
-        layDownBtn.title = 'Each set must be a different rank';
-      } else if (adjacentRunIdxs.size > 0 && !state.splitRunDeclared) {
-        layDownBtn.title = 'Press Split to announce two consecutive same-suit runs one turn ahead';
-      } else if (adjacentRunIdxs.size > 0 && splitPending) {
-        layDownBtn.title = 'Split announced — eligible to lay down next turn';
-      } else if (!allSlotsValid) {
-        layDownBtn.title = `Complete ${roundDef.name} to enable Lay Down`;
+      if (canLayDown && roundDef.mustGoOut) {
+        layDownBtn.textContent = 'Lay Down & Win';
+        layDownBtn.title = 'Play all 3 runs with 0 cards left to win Round 7!';
+      } else if (slotsStructValid && mustEmptyHand) {
+        layDownBtn.textContent = 'Use All Cards';
+        layDownBtn.title = `Round 7: Play all ${human.hand.length} remaining card${human.hand.length === 1 ? '' : 's'} into your 3 runs to lay down and win`;
       } else {
-        layDownBtn.title = 'Available during your Play phase after drawing';
+        layDownBtn.textContent = 'Lay Down';
+        if (canLayDown) {
+          layDownBtn.title = 'Confirm and lock your contract';
+        } else if (dupSetRanks.size > 0) {
+          layDownBtn.title = 'Each set must be a different rank';
+        } else if (adjacentRunIdxs.size > 0 && !state.splitRunDeclared) {
+          layDownBtn.title = 'Press Split to announce two consecutive same-suit runs one turn ahead';
+        } else if (adjacentRunIdxs.size > 0 && splitPending) {
+          layDownBtn.title = 'Split announced — eligible to lay down next turn';
+        } else if (!allSlotsValid) {
+          layDownBtn.title = `Complete ${roundDef.name} to enable Lay Down`;
+        } else {
+          layDownBtn.title = 'Available during your Play phase after drawing';
+        }
       }
     }
   }

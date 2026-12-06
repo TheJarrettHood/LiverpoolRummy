@@ -1,5 +1,5 @@
 import { SUITS, RUN_SUIT_ORDER } from './constants.js';
-import { state, drag } from './state.js';
+import { state, drag, isGamePaused } from './state.js';
 import { canLayOffOnMeld, canSwapJokerInMeld } from './rules.js';
 import { getValidRect } from './animations.js';
 import { renderAll, renderHandOnly, renderCardHTML, showToast, syncSortButtonsUI } from './ui.js';
@@ -145,6 +145,7 @@ function handleHumanHandCardTap(cardId, cardEl = null) {
 }
 
 function beginDragSession(e, info) {
+  if (isGamePaused()) return;
   if (e.button && e.button !== 0) return;
   if (drag.active) return;
   drag.active = true;
@@ -256,7 +257,10 @@ function updateDragHoverTargets(x, y) {
         const meld = state.tableMelds.find(m => m.id === mId);
         if (meld && (canSwapJokerInMeld(drag.card, meld) !== -1 || canLayOffOnMeld(drag.card, meld))) {
           el.classList.add('drop-hover');
-          drag.hoverTarget = { kind: 'meld', id: mId };
+          const preferEnd = (meld.type === 'run' && drag.card.isJoker)
+            ? (x < (r.left + r.width / 2) ? 'low' : 'high')
+            : null;
+          drag.hoverTarget = { kind: 'meld', id: mId, preferEnd };
           return;
         }
       }
@@ -379,7 +383,7 @@ function onGlobalPointerUp(e) {
         gameActions?.saveProgress?.();
       }
     } else if (target && target.kind === 'meld') {
-      gameActions.dropCardOnTableMeld(cardId, target.id, null);
+      gameActions.dropCardOnTableMeld(cardId, target.id, null, target.preferEnd ?? null);
     } else {
       renderAll();
     }
@@ -471,7 +475,7 @@ export function initDragEngine(actions) {
   });
 
   handContainer.addEventListener('pointerover', e => {
-    if (drag.started) return;
+    if (drag.started || isGamePaused()) return;
     const wrap = e.target.closest('.hand-card-wrap');
     if (!wrap) return;
     const cardId = Number(wrap.dataset.cardId);
@@ -503,6 +507,24 @@ export function initDragEngine(actions) {
   });
 
   handContainer.addEventListener('pointerleave', clearHoverNewTimer);
+
+  const handleMeldAreaClick = (e) => {
+    if (isGamePaused() || state.turnIdx !== 0 || state.phase !== 'PLAY') return;
+    const flipBtn = e.target.closest('.meld-flip-btn');
+    if (flipBtn) {
+      e.stopPropagation();
+      gameActions?.flipPendingRunJoker?.(Number(flipBtn.dataset.flipMeldId), Number(flipBtn.dataset.flipCardId));
+      return;
+    }
+    const pendingCardEl = e.target.closest('.pcard.pending-card[data-pending-card-id]');
+    if (pendingCardEl) {
+      e.stopPropagation();
+      gameActions?.retractPendingCard?.(Number(pendingCardEl.dataset.meldId), Number(pendingCardEl.dataset.pendingCardId));
+    }
+  };
+
+  document.getElementById('meldsContainer')?.addEventListener('click', handleMeldAreaClick);
+  stagingContainer?.addEventListener('click', handleMeldAreaClick);
 
   stagingContainer?.addEventListener('pointerdown', e => {
     if (state.players[0]?.isDown) return;

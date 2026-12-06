@@ -70,7 +70,12 @@ export const state = {
   forcedTakeDiscardForIdx: -1,
   tutorialOpen: false,
   tutorialStep: 0,
-  modalPaused: false
+  modalPaused: false,
+  turnBaseSnapshot: null,
+  turnActions: [],
+  pendingPlayCardIds: new Set(),
+  pendingSwapMeldSlots: [],
+  pendingContractDown: false
 };
 
 // Unified Pointer Drag State
@@ -91,6 +96,15 @@ export const drag = {
 
 const activeTimers = new Set();
 const pausedCallbacks = [];
+let pauseStateListener = null;
+
+export function setPauseStateListener(fn) {
+  pauseStateListener = typeof fn === 'function' ? fn : null;
+}
+
+export function isGamePaused() {
+  return Boolean(state.tutorialOpen || state.modalPaused);
+}
 
 export function allocCardId() {
   return state.nextCardId++;
@@ -106,11 +120,18 @@ export function isSessionActive(sessionId) {
   return sessionId === state.sessionId;
 }
 
+export function cancelTimer(id) {
+  if (id != null) {
+    clearTimeout(id);
+    activeTimers.delete(id);
+  }
+}
+
 export function scheduleTimer(fn, ms, sessionId = state.sessionId) {
   const id = setTimeout(() => {
     activeTimers.delete(id);
     if (sessionId !== state.sessionId) return;
-    if (state.tutorialOpen || state.modalPaused) {
+    if (isGamePaused()) {
       pausedCallbacks.push(() => {
         if (sessionId === state.sessionId) fn();
       });
@@ -123,47 +144,105 @@ export function scheduleTimer(fn, ms, sessionId = state.sessionId) {
 }
 
 export function clearAllTimers() {
-  for (const id of activeTimers) {
-    clearTimeout(id);
+  for (const id of [...activeTimers]) {
+    cancelTimer(id);
   }
   activeTimers.clear();
   pausedCallbacks.length = 0;
-  if (state.buyRace && state.buyRace.timerId) {
-    clearTimeout(state.buyRace.timerId);
-    state.buyRace.timerId = null;
+  if (state.buyRace) {
+    if (state.buyRace.timerId) {
+      cancelTimer(state.buyRace.timerId);
+      state.buyRace.timerId = null;
+    }
+    state.buyRace.pausedRemainingMs = null;
   }
   if (state.buyDeniedTimerId) {
-    clearTimeout(state.buyDeniedTimerId);
+    cancelTimer(state.buyDeniedTimerId);
     state.buyDeniedTimerId = null;
   }
 }
 
 function flushPausedCallbacks() {
-  if (state.tutorialOpen || state.modalPaused) return;
+  if (isGamePaused()) return;
   const queued = pausedCallbacks.splice(0);
   if (queued.length > 0) {
     scheduleTimer(() => {
       for (const cb of queued) cb();
-    }, 180, state.sessionId);
+    }, 120, state.sessionId);
+  }
+}
+
+function pauseActiveBuyRace() {
+  const race = state.buyRace;
+  if (race && !race.resolved && race.pausedRemainingMs == null) {
+    cancelTimer(race.timerId);
+    race.timerId = null;
+    race.pausedRemainingMs = Math.max(250, race.deadline - Date.now());
+  }
+}
+
+function resumeActiveBuyRace() {
+  const race = state.buyRace;
+  if (race && !race.resolved && race.pausedRemainingMs != null) {
+    const rem = race.pausedRemainingMs;
+    race.pausedRemainingMs = null;
+    race.deadline = Date.now() + rem;
+    if (typeof race.onTimeout === 'function') {
+      race.timerId = scheduleTimer(race.onTimeout, rem, race.session);
+    }
+  }
+}
+
+function syncPausedClass(paused) {
+  if (typeof document !== 'undefined') {
+    document.getElementById('app')?.classList.toggle('is-paused', paused);
+  }
+}
+
+function updatePauseTransition(wasPaused) {
+  const nowPaused = isGamePaused();
+  syncPausedClass(nowPaused);
+  if (!wasPaused && nowPaused) {
+    pauseActiveBuyRace();
+    pauseStateListener?.(true);
+  } else if (wasPaused && !nowPaused) {
+    resumeActiveBuyRace();
+    flushPausedCallbacks();
+    pauseStateListener?.(false);
   }
 }
 
 export function pauseForTutorial() {
+  const wasPaused = isGamePaused();
   state.tutorialOpen = true;
+  updatePauseTransition(wasPaused);
 }
 
 export function resumeFromTutorial() {
+  const wasPaused = isGamePaused();
   state.tutorialOpen = false;
-  flushPausedCallbacks();
+  updatePauseTransition(wasPaused);
 }
 
 export function pauseForModal() {
+  const wasPaused = isGamePaused();
   state.modalPaused = true;
+  updatePauseTransition(wasPaused);
 }
 
 export function resumeFromModal() {
+  const wasPaused = isGamePaused();
   state.modalPaused = false;
-  flushPausedCallbacks();
+  updatePauseTransition(wasPaused);
+}
+
+export function waitUntilUnpaused(sessionId = state.sessionId) {
+  if (!isGamePaused()) return Promise.resolve();
+  return new Promise(resolve => {
+    pausedCallbacks.push(() => {
+      if (sessionId === state.sessionId) resolve();
+    });
+  });
 }
 
 export function isHumanSplitReady() {
@@ -174,12 +253,15 @@ export function isHumanSplitReady() {
   );
 }
 
-export function sleep(ms) {
+export function sleep(ms, sessionId = state.sessionId) {
   return new Promise(resolve => {
     const id = setTimeout(() => {
       activeTimers.delete(id);
-      if (state.tutorialOpen || state.modalPaused) {
-        pausedCallbacks.push(resolve);
+      if (sessionId !== state.sessionId) return;
+      if (isGamePaused()) {
+        pausedCallbacks.push(() => {
+          if (sessionId === state.sessionId) resolve();
+        });
       } else {
         resolve();
       }
@@ -206,6 +288,22 @@ export function clearPlayerPicks(playerIdx) {
   }
 }
 
+export function clearPendingTurnState(s = state) {
+  s.turnBaseSnapshot = null;
+  s.turnActions = [];
+  if (s.pendingPlayCardIds && typeof s.pendingPlayCardIds.clear === 'function') {
+    s.pendingPlayCardIds.clear();
+  } else {
+    s.pendingPlayCardIds = new Set();
+  }
+  s.pendingSwapMeldSlots = [];
+  s.pendingContractDown = false;
+}
+
+export function hasPendingTurnPlays(s = state) {
+  return Boolean(s.turnActions && s.turnActions.length > 0);
+}
+
 /* -------------------- SAVE / LOAD SERIALIZATION -------------------- */
 
 function cloneJson(value) {
@@ -225,7 +323,7 @@ export function serializeGameState(s = state) {
       phase = 'DRAW';
     } else if (s.buyRace.mode === 'stock_pass') {
       turnIdx = s.buyRace.activePlayerIdx;
-      phase = 'PLAY';
+      phase = 'DRAW';
     }
   }
 
@@ -267,7 +365,12 @@ export function serializeGameState(s = state) {
     splitReadyOnHumanTurn: s.splitReadyOnHumanTurn ?? null,
     discardBoughtForTurn: Boolean(s.discardBoughtForTurn),
     humanPassedBuyCardId: s.humanPassedBuyCardId ?? null,
-    forcedTakeDiscardForIdx: Number.isInteger(s.forcedTakeDiscardForIdx) ? s.forcedTakeDiscardForIdx : -1
+    forcedTakeDiscardForIdx: Number.isInteger(s.forcedTakeDiscardForIdx) ? s.forcedTakeDiscardForIdx : -1,
+    turnBaseSnapshot: s.turnBaseSnapshot ? cloneJson(s.turnBaseSnapshot) : null,
+    turnActions: cloneJson(s.turnActions || []),
+    pendingPlayCardIds: Array.from(s.pendingPlayCardIds || []),
+    pendingSwapMeldSlots: cloneJson(s.pendingSwapMeldSlots || []),
+    pendingContractDown: Boolean(s.pendingContractDown)
   };
 }
 
@@ -318,7 +421,12 @@ export function validateSaveSnapshot(snap) {
     splitReadyOnHumanTurn: snap.splitReadyOnHumanTurn != null ? Number(snap.splitReadyOnHumanTurn) : null,
     discardBoughtForTurn: Boolean(snap.discardBoughtForTurn),
     humanPassedBuyCardId: snap.humanPassedBuyCardId ?? null,
-    forcedTakeDiscardForIdx: Number.isInteger(snap.forcedTakeDiscardForIdx) ? snap.forcedTakeDiscardForIdx : -1
+    forcedTakeDiscardForIdx: Number.isInteger(snap.forcedTakeDiscardForIdx) ? snap.forcedTakeDiscardForIdx : -1,
+    turnBaseSnapshot: snap.turnBaseSnapshot ? cloneJson(snap.turnBaseSnapshot) : null,
+    turnActions: Array.isArray(snap.turnActions) ? cloneJson(snap.turnActions) : [],
+    pendingPlayCardIds: Array.isArray(snap.pendingPlayCardIds) ? [...snap.pendingPlayCardIds] : [],
+    pendingSwapMeldSlots: Array.isArray(snap.pendingSwapMeldSlots) ? cloneJson(snap.pendingSwapMeldSlots) : [],
+    pendingContractDown: Boolean(snap.pendingContractDown)
   };
 }
 

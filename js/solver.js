@@ -67,7 +67,7 @@ export function generateCandidateSets(hand) {
  * Generates candidate runs (length 4..7) keeping Jokers fungible (via jokersNeeded)
  * and supporting 2-deck duplicate cards so a duplicate can split between a set and a run.
  */
-export function generateCandidateRuns(hand) {
+export function generateCandidateRuns(hand, maxRunLen = 7) {
   const results = [];
   const jokerCount = hand.filter(c => c.isJoker).length;
   const seenKeys = new Set();
@@ -87,7 +87,7 @@ export function generateCandidateRuns(hand) {
       }
     }
 
-    const maxLen = Math.min(7, suited.length + Math.min(2, jokerCount));
+    const maxLen = Math.min(maxRunLen, suited.length + Math.min(2, jokerCount));
     for (let len = 4; len <= maxLen; len++) {
       for (let start = 1; start <= 15 - len; start++) {
         const end = start + len - 1;
@@ -163,7 +163,7 @@ export function findBestContract(hand, roundDef) {
   const jokers = hand.filter(c => c.isJoker);
   const naturalsInHand = hand.filter(c => !c.isJoker);
   const candSets = roundDef.sets > 0 ? generateCandidateSets(hand) : [];
-  const candRuns = roundDef.runs > 0 ? generateCandidateRuns(hand) : [];
+  const candRuns = roundDef.runs > 0 ? generateCandidateRuns(hand, roundDef.mustGoOut ? 13 : 7) : [];
 
   let bestChoice = null;
   let bestScore = Infinity;
@@ -179,6 +179,8 @@ export function findBestContract(hand, roundDef) {
         }
       }
       const cardsLeftCount = naturalsLeft + jokersLeft;
+      if (roundDef.mustGoOut && cardsLeftCount > 0) return;
+
       let jokersInSets = 0;
       let jokersInRuns = 0;
       for (const c of chosen) {

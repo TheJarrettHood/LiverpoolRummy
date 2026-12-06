@@ -119,6 +119,7 @@
             <span class="info-pill hand-pts-pill" id="humanPtsBadge">Hand: 0 pts</span>
           </div>
           <div class="contract-tray-actions">
+            <button class="undo-play-btn" type="button" id="btnUndoPlay" title="Undo last play this turn" hidden>↩ Undo</button>
             <button class="split-run-btn" type="button" id="btnSplitRun" aria-pressed="false" hidden>Split</button>
             <button class="lay-down-btn" type="button" id="btnLayDown" disabled>Lay Down</button>
             <span class="info-pill green contract-locked-pill" id="contractLockedBadge" hidden>🔒 LOCKED</span>
@@ -189,7 +190,7 @@
           <div><strong>7 Progressive Contracts:</strong><br>
             R1: 2 Sets (10) • R2: 1 Set, 1 Run (10) • R3: 2 Runs (10)<br>
             R4: 3 Sets (10) • R5: 2 Sets, 1 Run (12) • R6: 1 Set, 2 Runs (12)<br>
-            R7: 3 Runs (12 cards — go out when you lay down)
+            R7: 3 Runs (12 cards — must use every card in your hand across all 3 runs to lay down and win; cannot lay down with cards remaining)
           </div>
           <div><strong>Flip to Begin &amp; Deck Expansion:</strong> Review and organize your dealt hand before tapping <strong>Flip to Begin</strong>. If Stock ever runs out, a fresh 54-card deck is added directly to Stock (the Discard pile is never reshuffled).</div>
           <div><strong>Melds, Distinct Sets &amp; Split Runs:</strong> A <em>Set</em> is 3+ cards of the same rank (you cannot lay down two sets of the same rank). A <em>Run</em> is 4+ consecutive cards of the same suit (Ace high or low, no wrap). On 2+ run rounds, tap <strong>Split</strong> to announce a split run <strong>one turn prior</strong> to laying down two consecutive same-suit runs (e.g. A-2-3-4 &amp; 5-6-7-8). Jokers in a table run stay locked to their represented card until swapped with that exact natural card.</div>
@@ -276,18 +277,26 @@
       </div>
     </div>
 
-    <!-- Interactive Spotlight Tutorial Overlay -->
+    <!-- Interactive Visual Tutorial Overlay -->
     <div class="tutorial-overlay" id="tutorialOverlay" hidden>
-      <div class="tutorial-card" role="dialog" aria-modal="true" aria-labelledby="tutTitle">
+      <div class="tutorial-cutout" id="tutorialCutout" hidden></div>
+      <div class="tutorial-caret" id="tutorialCaret" aria-hidden="true" hidden></div>
+      <div class="tutorial-card" id="tutorialCard" role="dialog" aria-modal="true" aria-labelledby="tutTitle" aria-describedby="tutSummary" tabindex="-1">
         <div class="tutorial-head">
-          <span class="info-pill gold" id="tutStepBadge">Step 1 / 7</span>
+          <div class="tutorial-head-left">
+            <span class="info-pill gold" id="tutStepBadge">1 / 6</span>
+            <span class="tut-paused-pill" id="tutPausedBadge" hidden>⏸ Paused</span>
+          </div>
+          <div class="tutorial-dots" id="tutDots" role="tablist" aria-label="Tutorial steps"></div>
           <button class="close-btn" type="button" id="btnTutorialClose" aria-label="Close tutorial">✕</button>
         </div>
-        <h3 class="modal-title" id="tutTitle">Welcome to Liverpool Rummy</h3>
-        <div class="tutorial-body" id="tutBody"></div>
+        <h3 class="modal-title tutorial-title" id="tutTitle">How to Play</h3>
+        <p class="tutorial-summary" id="tutSummary"></p>
+        <div class="tutorial-visual" id="tutVisual"></div>
+        <div class="tutorial-chips" id="tutChips"></div>
         <div class="tutorial-actions">
-          <button class="act-btn" type="button" id="btnTutorialPrev">Back</button>
-          <button class="act-btn primary" type="button" id="btnTutorialNext" style="flex:1; justify-content:center;">Next</button>
+          <button class="act-btn" type="button" id="btnTutorialPrev">← Back</button>
+          <button class="act-btn primary" type="button" id="btnTutorialNext" style="flex:1; justify-content:center;">Next →</button>
         </div>
       </div>
     </div>
